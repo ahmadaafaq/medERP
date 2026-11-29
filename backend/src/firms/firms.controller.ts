@@ -61,7 +61,6 @@ export class FirmsController {
    * POST /api/firms/upload-url
    */
   @Post('upload-url')
-  @Public()
   async getUploadUrl(
     @Body()
     body: {
@@ -103,7 +102,6 @@ export class FirmsController {
    * POST /api/firms
    */
   @Post()
-  @Public()
   @HttpCode(HttpStatus.CREATED)
   async createFirm(@Body() dto: CreateFirmDto) {
     return await this.firmsService.createFirm(dto);
@@ -125,7 +123,6 @@ export class FirmsController {
    * GET /api/firms/:id
    */
   @Get(':id')
-  @Public()
   async findOne(@Param('id') id: string) {
     return await this.firmsService.findOne(id);
   }
@@ -135,7 +132,6 @@ export class FirmsController {
    * PATCH /api/firms/:id/toggle-active
    */
   @Patch(':id/toggle-active')
-  @Public()
   async toggleActive(@Param('id') id: string) {
     return await this.firmsService.toggleActive(id);
   }
@@ -145,7 +141,6 @@ export class FirmsController {
    * PATCH /api/firms/:id
    */
   @Patch(':id')
-  @Public()
   async updateFirm(@Param('id') id: string, @Body() dto: UpdateFirmDto) {
     return await this.firmsService.update(id, dto);
   }
@@ -155,7 +150,6 @@ export class FirmsController {
    * PUT /api/firms/:id
    */
   @Put(':id')
-  @Public()
   async updateFirmPut(@Param('id') id: string, @Body() dto: UpdateFirmDto) {
     return await this.firmsService.update(id, dto);
   }
@@ -166,7 +160,6 @@ export class FirmsController {
    */
   @Get(':id/role-permissions')
   @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
-  @Public()
   async getFirmPermissions(
     @Param('id') id: string,
     @Query('role') role?: string,
@@ -179,7 +172,6 @@ export class FirmsController {
    * PUT /api/firms/:id/role-permissions
    */
   @Put(':id/role-permissions')
-  @Public()
   async updateFirmPermissions(
     @Param('id') id: string,
     @Body() dto: UpdateRolePermissionsDto,
@@ -192,7 +184,6 @@ export class FirmsController {
    * POST /api/firms/:id/license-keys/generate
    */
   @Post(':id/license-keys/generate')
-  @Public()
   async generateLicenseKey(
     @Param('id') id: string,
     @Body() dto: GenerateLicenseKeyDto,
@@ -205,7 +196,6 @@ export class FirmsController {
    * POST /api/firms/:id/license-keys/apply
    */
   @Post(':id/license-keys/apply')
-  @Public()
   async applyLicenseKey(
     @Param('id') id: string,
     @Body() dto: ApplyLicenseKeyDto,
@@ -218,7 +208,6 @@ export class FirmsController {
    * POST /api/firms/:id/license-keys/renew
    */
   @Post(':id/license-keys/renew')
-  @Public()
   async renewLicenseKey(
     @Param('id') id: string,
     @Body() dto: RenewLicenseKeyDto,
@@ -231,7 +220,6 @@ export class FirmsController {
    * GET /api/firms/:id/license-keys
    */
   @Get(':id/license-keys')
-  @Public()
   async getFirmLicenseKeys(@Param('id') id: string) {
     return await this.licensingService.getFirmLicenseKeys(id);
   }
@@ -241,7 +229,6 @@ export class FirmsController {
    * GET /api/firms/:id/transactions
    */
   @Get(':id/transactions')
-  @Public()
   async getFirmTransactions(@Param('id') id: string) {
     return await this.licensingService.getFirmTransactions(id);
   }
@@ -251,7 +238,6 @@ export class FirmsController {
    * POST /api/firms/:id/transactions
    */
   @Post(':id/transactions')
-  @Public()
   async createTransaction(
     @Param('id') id: string,
     @Body() dto: CreateTransactionDto,
@@ -264,7 +250,6 @@ export class FirmsController {
    * PATCH /api/firms/:id/transactions/:txId
    */
   @Patch(':id/transactions/:txId')
-  @Public()
   async updateTransaction(
     @Param('id') id: string,
     @Param('txId') txId: string,
@@ -278,7 +263,6 @@ export class FirmsController {
    * DELETE /api/firms/:id/license-keys/:keyId
    */
   @Delete(':id/license-keys/:keyId')
-  @Public()
   async deleteLicenseKey(
     @Param('id') id: string,
     @Param('keyId') keyId: string,
@@ -291,7 +275,6 @@ export class FirmsController {
    * DELETE /api/firms/:id/transactions/:txId
    */
   @Delete(':id/transactions/:txId')
-  @Public()
   async deleteTransaction(
     @Param('id') id: string,
     @Param('txId') txId: string,
@@ -304,7 +287,6 @@ export class FirmsController {
    * POST /api/firms/:id/admins
    */
   @Post(':id/admins')
-  @Public()
   async provisionAdmin(
     @Param('id') id: string,
     @Body() dto: { email: string; password: string; name?: string; phone?: string; username?: string },
@@ -317,7 +299,6 @@ export class FirmsController {
    * GET /api/firms/:id/admins
    */
   @Get(':id/admins')
-  @Public()
   async getFirmAdmins(@Param('id') id: string) {
     return await this.firmsService.getFirmAdmins(id);
   }
@@ -327,7 +308,6 @@ export class FirmsController {
    * DELETE /api/firms/:id
    */
   @Delete(':id')
-  @Public()
   async deleteFirm(@Param('id') id: string) {
     return await this.firmsService.deleteFirm(id);
   }
@@ -337,7 +317,6 @@ export class FirmsController {
    * DELETE /api/firms/:id/permissions/:role/:menuKey
    */
   @Delete(':id/permissions/:role/:menuKey')
-  @Public()
   async deleteFirmPermission(
     @Param('id') id: string,
     @Param('role') role: MenuRole,

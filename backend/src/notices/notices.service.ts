@@ -30,14 +30,16 @@ export class NoticesService implements OnModuleInit {
 
   async onModuleInit() {
     const defaultSlugs = ['srms-ims', 'srms-cet-bareilly'];
-    for (const slug of defaultSlugs) {
-      try {
-        await this.ensureTables(slug);
-        await this.seedSampleNoticesIfEmpty(slug);
-      } catch (e) {
-        this.logger.warn(`Notices initialization notice for tenant '${slug}': ${e?.message || e}`);
+    setImmediate(async () => {
+      for (const slug of defaultSlugs) {
+        try {
+          await this.ensureTables(slug);
+          await this.seedSampleNoticesIfEmpty(slug);
+        } catch (e) {
+          this.logger.warn(`Notices initialization notice for tenant '${slug}': ${e?.message || e}`);
+        }
       }
-    }
+    });
   }
 
   async ensureTables(slug: string) {

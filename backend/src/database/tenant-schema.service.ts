@@ -1,6 +1,8 @@
 import { Injectable, Logger, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
+import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 
 /**
  * TenantSchemaService — manages per-tenant PostgreSQL schema lifecycle.
@@ -137,19 +139,22 @@ export class TenantSchemaService implements OnApplicationBootstrap {
       this.logger.error('Failed to ensure public tables on startup:', err.message);
     }
 
-    this.logger.log('Verifying primary tenant schema on startup...');
-    try {
-      await this.ensureLatestSchema('srms-cet-bareilly');
-      this.logger.log('Primary tenant schema successfully verified.');
-    } catch (err: any) {
-      this.logger.warn(`Primary schema upgrade note: ${err.message}`);
-    }
+    // Run primary tenant verification and cross-tenant column upgrades right after startup
+    // so HTTP listeners bind immediately without blocking on multi-schema DDL checks.
+    setImmediate(async () => {
+      try {
+        await this.ensureLatestSchema('srms-cet-bareilly');
+        this.logger.log('Primary tenant schema successfully verified.');
+      } catch (err: any) {
+        this.logger.warn(`Primary schema upgrade note: ${err.message}`);
+      }
 
-    try {
-      await this.autoMigrateQuestionBankColumns();
-    } catch (err: any) {
-      this.logger.warn(`autoMigrateQuestionBankColumns warning: ${err.message}`);
-    }
+      try {
+        await this.autoMigrateQuestionBankColumns();
+      } catch (err: any) {
+        this.logger.warn(`autoMigrateQuestionBankColumns warning: ${err.message}`);
+      }
+    });
   }
 
   /**
@@ -160,8 +165,24 @@ export class TenantSchemaService implements OnApplicationBootstrap {
       const schemas: { schema_name: string }[] = await this.dataSource.query(
         `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'tenant_%'`
       );
+      const colStatusRows: { table_schema: string; table_name: string; column_name: string }[] = await this.dataSource.query(
+        `SELECT table_schema, table_name, column_name
+         FROM information_schema.columns
+         WHERE table_schema LIKE 'tenant_%'
+           AND (
+             (table_name = 'question_bank' AND column_name = 'sub_topic_code')
+             OR (table_name = 'examination_papers' AND column_name = 'dqac_status')
+           )`,
+      ).catch(() => []);
+      const migratedSet = new Set(colStatusRows.map((r) => `${r.table_schema}:${r.table_name}`));
+      let migratedCount = 0;
+
       for (const s of schemas) {
         const schema = s.schema_name;
+        if (migratedSet.has(`${schema}:question_bank`) && migratedSet.has(`${schema}:examination_papers`)) {
+          continue;
+        }
+        migratedCount++;
         await this.dataSource.query(`
           DO $$ BEGIN
             IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = '${schema}' AND table_name = 'question_bank') THEN
@@ -207,7 +228,9 @@ export class TenantSchemaService implements OnApplicationBootstrap {
           EXCEPTION WHEN OTHERS THEN NULL; END $$;
         `).catch(() => {});
       }
-      this.logger.log(`Question bank columns auto-migrated across ${schemas.length} tenant schemas.`);
+      this.logger.log(
+        `Question bank columns verified across ${schemas.length} tenant schemas (${migratedCount} upgraded).`,
+      );
     } catch (err: any) {
       this.logger.warn(`autoMigrateQuestionBankColumns error: ${err.message}`);
     }
@@ -240,10 +263,11 @@ export class TenantSchemaService implements OnApplicationBootstrap {
             CREATE TYPE transaction_status_enum AS ENUM ('PENDING', 'SUCCESS', 'FAILED', 'REFUNDED');
           END IF;
           IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'menu_role_enum') THEN
-            CREATE TYPE menu_role_enum AS ENUM ('SUPERADMIN', 'ADMIN', 'CLERK', 'FACULTY', 'WARDEN', 'STUDENT', 'HOD');
+            CREATE TYPE menu_role_enum AS ENUM ('SUPERADMIN', 'ADMIN', 'CLERK', 'FACULTY', 'WARDEN', 'STUDENT', 'HOD', 'DQAC');
           ELSE
             BEGIN
               ALTER TYPE menu_role_enum ADD VALUE IF NOT EXISTS 'HOD';
+              ALTER TYPE menu_role_enum ADD VALUE IF NOT EXISTS 'DQAC';
             EXCEPTION
               WHEN others THEN NULL;
             END;
@@ -407,25 +431,45 @@ export class TenantSchemaService implements OnApplicationBootstrap {
         );
       `);
 
-      // 8. Seed default Super Admin if missing
+      // 8. Seed initial Super Admin dynamically from env (or generated bootstrap password) if missing
       await runner.query(`
         CREATE UNIQUE INDEX IF NOT EXISTS uq_super_admins_email ON public.super_admins (email);
       `).catch(() => { });
 
-      await runner.query(`
-        INSERT INTO public.super_admins (id, username, email, password_hash, name, role, is_active, created_at, updated_at)
-        SELECT
-          '00000000-0000-0000-0000-000000000001',
-          'nornx',
-          'nornx@mederp.app',
-          '$2b$10$7Z2vQx8H9D0W5n4m2P3q.uN7Z8r7O6P5Q4R3S2T1U0V9W8X7Y6Z',
-          'NORNX Platform Owner',
-          'SUPER_ADMIN',
-          true,
-          NOW(),
-          NOW()
-        WHERE NOT EXISTS (SELECT 1 FROM public.super_admins WHERE email = 'nornx@mederp.app');
-      `).catch(() => { });
+      try {
+        const existingAdmins = await runner.query(
+          `SELECT id, password_hash FROM public.super_admins LIMIT 1`,
+        );
+        const envEmail = (process.env.SUPERADMIN_INITIAL_EMAIL || 'owner@unicampus.local').trim().toLowerCase();
+        const envUsername = (process.env.SUPERADMIN_INITIAL_USERNAME || 'superadmin').trim().toLowerCase();
+        const envName = (process.env.SUPERADMIN_INITIAL_NAME || 'Platform Owner').trim();
+        const envPass = process.env.SUPERADMIN_INITIAL_PASSWORD?.trim();
+
+        if (existingAdmins.length === 0) {
+          const initialPass = envPass || crypto.randomBytes(16).toString('base64url');
+          const hash = await bcrypt.hash(initialPass, 12);
+          await runner.query(
+            `INSERT INTO public.super_admins (username, email, password_hash, name, role, is_active, must_change_password, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', true, $5, NOW(), NOW())
+             ON CONFLICT (email) DO NOTHING`,
+            [envUsername, envEmail, hash, envName, !envPass],
+          );
+          if (!envPass) {
+            this.logger.warn(`Bootstrap SuperAdmin created (${envEmail}). Generated one-time password: ${initialPass} — change immediately!`);
+          }
+        } else if (
+          envPass &&
+          existingAdmins[0].password_hash === '$2b$10$7Z2vQx8H9D0W5n4m2P3q.uN7Z8r7O6P5Q4R3S2T1U0V9W8X7Y6Z'
+        ) {
+          const hash = await bcrypt.hash(envPass, 12);
+          await runner.query(
+            `UPDATE public.super_admins SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+            [hash, existingAdmins[0].id],
+          );
+        }
+      } catch (saErr: any) {
+        this.logger.warn(`SuperAdmin bootstrap check skipped: ${saErr?.message}`);
+      }
 
       // 9. Seed default Firms & License Keys
       const defaultFirms = [
@@ -480,7 +524,14 @@ export class TenantSchemaService implements OnApplicationBootstrap {
         await runner.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_firms_slug ON public.firms (slug);`);
       } catch { }
 
+      const existingDefaultFirms = await runner.query(
+        `SELECT slug FROM public.firms WHERE slug = ANY($1)`,
+        [defaultFirms.map((f) => f.slug)],
+      ).catch(() => []);
+      const existingFirmSlugs = new Set(existingDefaultFirms.map((r: any) => r.slug));
+
       for (const f of defaultFirms) {
+        if (existingFirmSlugs.has(f.slug)) continue;
         // Insert tenant
         await runner.query(`
           INSERT INTO public.tenants (id, name, slug, domain, colg_cd, firm_mode, schema_provisioned, is_active)

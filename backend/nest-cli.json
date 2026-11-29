@@ -2,6 +2,7 @@
   "collection": "@nestjs/schematics",
   "sourceRoot": "src",
   "compilerOptions": {
+    "deleteOutDir": false,
     "plugins": [
       {
         "name": "@nestjs/swagger",
@@ -9,7 +10,7 @@
           "dtoFileNameSuffix": [".dto.ts", ".entity.ts"],
           "controllerFileNameSuffix": [".controller.ts"],
           "classValidatorShim": true,
-          "introspectComments": true
+          "introspectComments": false
         }
       }
     ]

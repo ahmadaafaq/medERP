@@ -12,7 +12,7 @@ import { UserRole } from '../common/enums/role.enum';
 
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import * as XLSX from 'xlsx';
-import * as ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
 
 function parseToLocalDateString(dateInput: any): string {
   if (!dateInput) return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
@@ -2979,14 +2979,16 @@ export class AttendanceService {
 
     // 2. Resolve Branch / Department
     let deptId = '';
+    let deptName = '';
     let branchCd = rawBranch;
     if (rawBranch && rawBranch !== 'ALL') {
       const deptRows = await this.ds.query(
-        `SELECT id, code, branch_cd FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
+        `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
         [rawBranch],
       ).catch(() => []);
       if (deptRows[0]) {
         deptId = deptRows[0].id;
+        deptName = deptRows[0].name || '';
         branchCd = deptRows[0].branch_cd || deptRows[0].code || rawBranch;
       }
     }
@@ -2994,6 +2996,7 @@ export class AttendanceService {
     // 3. Resolve Batch
     let batchUuid = '';
     let batchCd = rawBatch;
+    let batchYear = '';
     if (rawBatch && rawBatch !== 'ALL') {
       const bRows = await this.ds.query(
         `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
@@ -3002,12 +3005,13 @@ export class AttendanceService {
       if (bRows[0]) {
         batchUuid = bRows[0].id;
         batchCd = bRows[0].batch_cd || bRows[0].code || rawBatch;
+        batchYear = String(bRows[0].year || '').trim();
       }
     }
 
-    // 4. Resolve Section UUID (if sections table has matching row)
+    // 4. Resolve Section UUID (if sections table has matching row and not ALL)
     let sectionUuid = '';
-    if (secCd) {
+    if (secCd && secCd.toUpperCase() !== 'ALL') {
       const secRows = await this.ds.query(
         `SELECT id, code, name FROM "${schema}".sections WHERE (LOWER(code) = LOWER($1) OR LOWER(name) ILIKE $2) LIMIT 1`,
         [secCd, `%${secCd}%`],
@@ -3056,38 +3060,91 @@ export class AttendanceService {
       return true;
     });
 
-    // 6. Fetch Students (RollNo, or RegNo if RollNo is missing, + Name)
+    // 6. Fetch Students (matching student-master: join student_admissions + check course, branch, batch code/year, section)
     const allStudents = await this.ds.query(
-      `SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, section_id
-       FROM "${schema}".students
-       WHERE is_active = true
-       ORDER BY COALESCE(NULLIF(rollno, ''), registration_no, name) ASC`,
-    ).catch(() => []);
+      `SELECT DISTINCT ON (s.id)
+              s.id, s.rollno, s.registration_no, s.name,
+              COALESCE(sa.course_code, s.course_cd) AS course_cd,
+              sa.course_id::text AS sa_course_id,
+              COALESCE(sa.branch_id::text, s.branch_id::text) AS branch_id,
+              sa.branch_code AS sa_branch_code,
+              sa.branch_name AS sa_branch_name,
+              s.department_id::text AS department_id,
+              COALESCE(sa.batch_id::text, s.batch_id::text) AS batch_id,
+              COALESCE(sa.batch_code, s.batch_cd) AS batch_cd,
+              s.admission_year::text AS admission_year,
+              s.section_id::text AS section_id
+       FROM "${schema}".students s
+       LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
+       WHERE COALESCE(s.is_active, true) = true
+       ORDER BY s.id, COALESCE(NULLIF(s.rollno, ''), s.registration_no, s.name) ASC`,
+    ).catch(() =>
+      this.ds.query(
+        `SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, section_id
+         FROM "${schema}".students
+         WHERE COALESCE(is_active, true) = true
+         ORDER BY COALESCE(NULLIF(rollno, ''), registration_no, name) ASC`,
+      ).catch(() => []),
+    );
 
     const matchedStudents = allStudents.filter((st: any) => {
       const stCrs = String(st.course_cd || '').trim().toLowerCase();
+      const stSaCrsId = String(st.sa_course_id || '').trim().toLowerCase();
       const stDept = String(st.department_id || '').trim().toLowerCase();
       const stBr = String(st.branch_id || '').trim().toLowerCase();
+      const stSaBrCode = String(st.sa_branch_code || '').trim().toLowerCase();
+      const stSaBrName = String(st.sa_branch_name || '').trim().toLowerCase();
       const stBatchId = String(st.batch_id || '').trim().toLowerCase();
       const stBatchCd = String(st.batch_cd || '').trim().toLowerCase();
+      const stAdmYear = String(st.admission_year || '').trim().toLowerCase();
 
-      if (courseCd && courseCd !== 'ALL' && stCrs && stCrs !== courseCd.toLowerCase()) return false;
-      if (branchCd && branchCd !== 'ALL' && (stDept || stBr)) {
+      if (courseCd && courseCd !== 'ALL') {
+        const crsLow = courseCd.toLowerCase();
+        if ((stCrs || stSaCrsId) && stCrs !== crsLow && stSaCrsId !== crsLow) return false;
+      }
+
+      if (branchCd && branchCd !== 'ALL') {
         const brLow = branchCd.toLowerCase();
+        const rawBrLow = rawBranch.toLowerCase();
         const deptLow = deptId.toLowerCase();
-        if (deptLow && stDept && stDept !== deptLow && stBr !== brLow && stBr !== deptLow) {
-          // Allow if course matches and student's department matches branch code
-          if (stDept !== brLow) return false;
+        const deptNameLow = deptName.toLowerCase();
+        const hasBranchData = Boolean(stDept || stBr || stSaBrCode || stSaBrName);
+        if (hasBranchData) {
+          const matchesBranch =
+            (deptLow && (stDept === deptLow || stBr === deptLow)) ||
+            stBr === brLow ||
+            stBr === rawBrLow ||
+            stDept === brLow ||
+            stDept === rawBrLow ||
+            stSaBrCode === brLow ||
+            stSaBrCode === rawBrLow ||
+            (deptNameLow && stSaBrName && (stSaBrName.includes(deptNameLow) || deptNameLow.includes(stSaBrName)));
+          if (!matchesBranch) return false;
         }
       }
-      if (batchCd && batchCd !== 'ALL' && (stBatchId || stBatchCd)) {
-        const matchB = (batchUuid && stBatchId === batchUuid.toLowerCase()) || stBatchCd === batchCd.toLowerCase() || stBatchId === batchCd.toLowerCase();
-        if (!matchB) return false;
+
+      if (batchCd && batchCd !== 'ALL') {
+        const hasBatchData = Boolean(stBatchId || stBatchCd || stAdmYear);
+        if (hasBatchData) {
+          const targets = [batchUuid, batchCd, batchYear, rawBatch]
+            .map(v => String(v || '').trim().toLowerCase())
+            .filter(Boolean);
+          const matchB =
+            targets.includes(stBatchId) ||
+            targets.includes(stBatchCd) ||
+            targets.includes(stAdmYear);
+          if (!matchB) return false;
+        }
       }
-      if (sectionUuid && st.section_id && String(st.section_id) !== String(sectionUuid)) {
+
+      if (secCd && secCd.toUpperCase() !== 'ALL' && sectionUuid && st.section_id && String(st.section_id) !== String(sectionUuid)) {
         return false;
       }
       return true;
+    }).sort((a: any, b: any) => {
+      const ka = String(a.rollno || a.registration_no || a.name || '').toLowerCase();
+      const kb = String(b.rollno || b.registration_no || b.name || '').toLowerCase();
+      return ka.localeCompare(kb, undefined, { numeric: true });
     });
 
     // 7. Fetch existing attendance (LH & LA) per student & subject for preview
@@ -3187,6 +3244,7 @@ export class AttendanceService {
     const preview = await this.getExcelAttendancePreview(tenantSlug, query);
     const { codes, subjects, students } = preview;
 
+    const ExcelJS = require('exceljs') as typeof import('exceljs');
     const wb = new ExcelJS.Workbook();
     const sheetTitle = `Attendance_${codes.course_cd || 'Sheet'}`.slice(0, 31);
     const ws = wb.addWorksheet(sheetTitle, {

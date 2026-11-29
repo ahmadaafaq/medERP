@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import { useRolePermissions } from '../../../../lib/useRolePermissions';
+import MarksExcelModal from '../../../../components/examination/MarksExcelModal';
 
 // ─── Interfaces conforming strictly to RestrictAPI.md (Zero GUID Standard) ──
 interface College {
@@ -183,6 +184,7 @@ const getInitialTenantSlug = (): string => {
 
 export default function AdminAssessmentMarksPage() {
   const [userRole, setUserRole] = useState<string>('ADMIN');
+  const [showMarksExcelModal, setShowMarksExcelModal] = useState(false);
 
   // ─── 1. Colleges State (Rule 1: colg_cd) ───────────────────────────────────
   const [colleges, setColleges] = useState<College[]>([]);
@@ -324,11 +326,18 @@ export default function AdminAssessmentMarksPage() {
     const effectiveColg = colgCd || selectedColgCd || '1';
     const effectiveCrs = courseCd || selectedCourseCd || '13';
     const activeCourses = customCourses || courses;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+    const authHeaders: Record<string, string> = {
+      'x-tenant-slug': tenant,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
 
     try {
-      const [brRes, btRes] = await Promise.all([
-        fetch(`/api/srms/branches?colgcd=${effectiveColg}&coursecd=${effectiveCrs}&tenant=${tenant}`).catch(() => null),
-        fetch(`/api/srms/batches?colgcd=${effectiveColg}&coursecd=${effectiveCrs}&tenant=${tenant}`).catch(() => null),
+      const [cmBrRes, cmBtRes, brRes, btRes] = await Promise.all([
+        fetch(`${API_BASE}/college-master/branches?tenant=${encodeURIComponent(tenant)}&course_cd=${encodeURIComponent(effectiveCrs)}`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch(`${API_BASE}/college-master/batches?tenant=${encodeURIComponent(tenant)}&course_cd=${encodeURIComponent(effectiveCrs)}`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+        fetch(`/api/srms/branches?colgcd=${effectiveColg}&coursecd=${effectiveCrs}&tenant=${tenant}`, { headers: authHeaders }).catch(() => null),
+        fetch(`/api/srms/batches?colgcd=${effectiveColg}&coursecd=${effectiveCrs}&tenant=${tenant}`, { headers: authHeaders }).catch(() => null),
       ]);
 
       const courseObj = activeCourses.find(
@@ -338,27 +347,36 @@ export default function AdminAssessmentMarksPage() {
         .replace(/^\[#\d+\]\s*/, '')
         .trim();
 
-      // 1. Branches Mapping
-      let mappedBranches: BranchItem[] = [];
-      if (brRes && brRes.ok) {
+      // 1. Branches Mapping (prefer NestJS college-master/branches, fallback to /api/srms/branches)
+      let rawBranches: any[] = [];
+      if (cmBrRes && cmBrRes.ok) {
+        const j = await cmBrRes.json();
+        const list = Array.isArray(j?.data) ? j.data : Array.isArray(j) ? j : [];
+        const byCourse = list.filter((b: any) => !b.course_cd || String(b.course_cd).toLowerCase() === String(effectiveCrs).toLowerCase());
+        rawBranches = byCourse.length > 0 ? byCourse : list;
+      }
+      if (rawBranches.length === 0 && brRes && brRes.ok) {
         const j = await brRes.json();
         const list = Array.isArray(j) ? j : j.data || [];
-        mappedBranches = (Array.isArray(list) && list.length > 0 ? list : []).map((b: any) => {
-          const rawName = (b.branch_name || b.name || '').trim();
-          const validName =
-            rawName && rawName !== '-' && rawName !== 'null' && rawName !== 'NONE' && !rawName.toLowerCase().includes('general')
-              ? rawName
-              : (effectiveCrs === '13' ? 'BCA Department' : `${(b.course_name || courseName).replace(/^\[#\d+\]\s*/, '').trim()} Department`);
-          return {
-            id: String(b.branch_cd || b.code || '1'),
-            code: String(b.branch_cd || b.code || '1'),
-            branch_cd: String(b.branch_cd || b.code || '1'),
-            name: validName,
-            course_cd: String(b.course_cd || effectiveCrs),
-            colg_cd: String(b.colg_cd || effectiveColg),
-          };
-        });
+        if (Array.isArray(list)) rawBranches = list;
       }
+
+      let mappedBranches: BranchItem[] = rawBranches.map((b: any) => {
+        const rawName = (b.branch_name || b.name || '').trim();
+        const validName =
+          rawName && rawName !== '-' && rawName !== 'null' && rawName !== 'NONE' && !rawName.toLowerCase().includes('general')
+            ? rawName
+            : (effectiveCrs === '13' ? 'BCA Department' : `${(b.course_name || courseName).replace(/^\[#\d+\]\s*/, '').trim()} Department`);
+        const code = String(b.branch_cd || b.code || b.id || '1');
+        return {
+          id: code,
+          code,
+          branch_cd: code,
+          name: validName,
+          course_cd: String(b.course_cd || effectiveCrs),
+          colg_cd: String(b.colg_cd || effectiveColg),
+        };
+      });
 
       if (mappedBranches.length === 0) {
         mappedBranches = [{
@@ -371,7 +389,6 @@ export default function AdminAssessmentMarksPage() {
         }];
       }
 
-      // Deduplicate mapped branches
       const dedupedBranches = dedupeBy(mappedBranches, b => String(b.branch_cd || b.code));
       setBranches(dedupedBranches);
       setSelectedBranchCd((prev) => {
@@ -379,21 +396,28 @@ export default function AdminAssessmentMarksPage() {
         return exists && prev ? prev : (dedupedBranches[0]?.branch_cd || dedupedBranches[0]?.code || '1');
       });
 
-      // 2. Batches Mapping
-      let mappedBatches: BatchItem[] = [];
-      if (btRes && btRes.ok) {
+      // 2. Batches Mapping (prefer NestJS college-master/batches, fallback to /api/srms/batches)
+      let rawBatches: any[] = [];
+      if (cmBtRes && cmBtRes.ok) {
+        const j = await cmBtRes.json();
+        const list = Array.isArray(j?.data) ? j.data : Array.isArray(j) ? j : [];
+        if (Array.isArray(list)) rawBatches = list;
+      }
+      if (rawBatches.length === 0 && btRes && btRes.ok) {
         const j = await btRes.json();
         const list = Array.isArray(j) ? j : j.data || [];
-        mappedBatches = list.map((b: any) => ({
-          id: String(b.batch_cd || b.code || b.batch_id || '2'),
-          code: String(b.batch_cd || b.code || b.batch_id || '2'),
-          batch_cd: String(b.batch_cd || b.code || b.batch_id || '2'),
-          name: String(b.batch_name || b.name || b.year || b.batch_cd || '2025'),
-          year: Number(b.batch_name || b.year || 2025),
-          course_cd: String(b.course_cd || effectiveCrs),
-          colg_cd: String(b.colg_cd || effectiveColg),
-        }));
+        if (Array.isArray(list)) rawBatches = list;
       }
+
+      const mappedBatches: BatchItem[] = rawBatches.map((b: any) => ({
+        id: String(b.batch_cd || b.code || b.batch_id || b.id || '2'),
+        code: String(b.batch_cd || b.code || b.batch_id || b.id || '2'),
+        batch_cd: String(b.batch_cd || b.code || b.batch_id || b.id || '2'),
+        name: String(b.batch_name || b.name || b.year || b.batch_cd || '2025'),
+        year: Number(b.year || b.batch_name || 2025),
+        course_cd: String(b.course_cd || effectiveCrs),
+        colg_cd: String(b.colg_cd || effectiveColg),
+      }));
 
       const dedupedBatches = dedupeBy(mappedBatches, b => String(b.batch_cd || b.code));
       setBatches(dedupedBatches);
@@ -1046,73 +1070,52 @@ export default function AdminAssessmentMarksPage() {
   let inputSeqCounter = 0;
 
   return (
-    <div className="flex min-h-screen bg-[#F6F8FC] dark:bg-[#0B1120] text-[#1B1E28] dark:text-slate-100 font-sans transition-colors duration-200">
+    <div className="flex min-h-screen bg-[#F6F8FC] dark:bg-[#0B1120] text-[#1B1E28] dark:text-slate-100 font-sans transition-colors duration-200 overflow-x-clip">
       <Sidebar role="admin" />
       <div className="flex-1 flex flex-col min-w-0">
         <Header title="Gradebook & Assessment Scores" />
-        <main className="p-6 space-y-6 flex-1 bg-[#F6F8FC] dark:bg-[#0B1120]">
+        <main className="p-2.5 sm:p-4 space-y-3.5 flex-1 bg-[#F6F8FC] dark:bg-[#0B1120] w-full overflow-x-hidden">
 
           {/* ═══════════════════════════════════════════════════════════════════════ */}
-          {/* HEADER BANNER & COLLEGE SWITCHER */}
+          {/* EXECUTIVE HEADER BANNER */}
           {/* ═══════════════════════════════════════════════════════════════════════ */}
-          <div className="bg-gradient-to-r from-[#11141A] via-[#1E232F] to-[#11141A] border border-white/10 text-white p-6 rounded-[22px] shadow-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-            <div>
+          <div className="bg-gradient-to-br from-[#191544] via-[#2D2575] to-[#1A1D3B] border border-indigo-400/20 text-white p-5 rounded-[22px] shadow-xl relative overflow-hidden flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+            <div className="absolute -right-16 -top-16 w-64 h-64 bg-[#5B4BFF]/25 rounded-full blur-3xl pointer-events-none" />
+            <div className="relative z-10 min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-black uppercase tracking-wider bg-[#F36C21] text-white px-3 py-1 rounded-full shadow-sm">
+                <span className="text-[10px] font-black uppercase tracking-wider bg-[#F36C21] text-white px-2.5 py-0.5 rounded-full shadow-sm">
                   ⚡ Assessment &amp; Marks Control
                 </span>
-                <span className="text-white/40">•</span>
-                <span className="text-xs text-orange-200 font-semibold">
-                  Course: {courses.find(c => String(c.course_cd) === selectedCourseCd)?.name || 'BCA (13)'}
+                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/90 font-semibold">
+                  🏛️ {colleges.find(c => String(c.colg_cd || c.code) === selectedColgCd)?.name || selectedCollegeSlug.toUpperCase()}
+                </span>
+                <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-orange-200 font-semibold">
+                  Course: {courses.find(c => String(c.course_cd) === selectedCourseCd)?.name || selectedCourseCd || 'All'}
                 </span>
               </div>
-              <h2 className="text-2xl font-black text-white mt-2">
+              <h2 className="text-xl sm:text-2xl font-black text-white mt-2 tracking-tight">
                 Assessment Marks Evaluation &amp; Question Scoring
               </h2>
-              <p className="text-xs text-slate-300 mt-1">
-                Evaluate student answer sheets question-by-question with auto-clamping, Enter-key keyboard navigation, and instant ledger sync.
+              <p className="text-xs text-white/75 mt-0.5">
+                Evaluate student answer sheets question-by-question with auto-clamping, Enter-key navigation, or bulk Excel import.
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
-              {/* College Switcher */}
-              <div className="bg-white/10 backdrop-blur-md px-3.5 py-1.5 rounded-xl border border-white/20 flex items-center gap-2">
-                <div>
-                  <label className="block text-[10px] font-bold text-orange-200 uppercase tracking-wider mb-0.5">
-                    1. College (colg_cd)
-                  </label>
-                  <select
-                    value={selectedColgCd}
-                    disabled={colleges.length === 0}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedColgCd(val);
-                      const found = colleges.find(c => String(c.colg_cd || c.code) === val);
-                      if (found) {
-                        setSelectedCollegeSlug(found.slug);
-                        if (typeof window !== 'undefined') {
-                          localStorage.setItem('colg_cd', val);
-                          localStorage.setItem('tenantSlug', found.slug);
-                          localStorage.setItem('selectedTenant', found.slug);
-                        }
-                      }
-                    }}
-                    className="bg-transparent text-white font-bold text-xs focus:outline-none cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    {colleges.map((c) => (
-                      <option key={c.code || c.slug} value={String(c.colg_cd || c.code)} className="text-slate-900 bg-white">
-                        [{c.colg_cd || c.code || '1'}] {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+            <div className="flex items-center gap-2.5 flex-wrap shrink-0 relative z-10">
+              <button
+                type="button"
+                onClick={() => setShowMarksExcelModal(true)}
+                className="px-4 py-2.5 rounded-xl bg-[#00C48C] hover:bg-[#00b07d] text-[#0F172A] text-xs font-black shadow-lg shadow-emerald-500/25 flex items-center gap-2 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <span>📊</span>
+                <span>Excel Mark Evaluation</span>
+              </button>
 
               <button
                 type="button"
                 onClick={handleSaveStudentEvaluation}
                 disabled={saving || !selectedStudent}
-                className="px-6 py-3 bg-[#F36C21] hover:bg-[#E05B10] text-white font-black rounded-xl text-xs shadow-lg shadow-orange-500/25 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="px-5 py-2.5 bg-gradient-to-r from-[#F36C21] to-[#F59E0B] hover:opacity-95 text-white font-black rounded-xl text-xs shadow-lg shadow-orange-500/25 transition flex items-center gap-2 cursor-pointer disabled:opacity-45 whitespace-nowrap"
               >
                 {saving ? (
                   <>
@@ -1130,7 +1133,7 @@ export default function AdminAssessmentMarksPage() {
           </div>
 
           {saveSuccessMsg && (
-            <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 text-xs font-bold shadow-md animate-fadeIn">
+            <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 text-xs font-bold shadow-sm animate-fadeIn">
               ✅ {saveSuccessMsg}
             </div>
           )}
@@ -1139,44 +1142,51 @@ export default function AdminAssessmentMarksPage() {
           {/* HORIZONTAL EVALUATION TABS (Theory, Practical, Competency)           */}
           {/* ═══════════════════════════════════════════════════════════════════════ */}
           {allowedMarksTabs.length === 0 ? (
-            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-slate-900 border border-amber-200 dark:border-slate-800 text-amber-800 dark:text-amber-200 text-xs font-bold text-center">
-              🔒 Gradebook & Assessment Marks evaluation tabs are restricted for your role. Contact Platform SuperAdmin.
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-slate-900 border border-amber-200 dark:border-slate-800 text-amber-800 dark:text-amber-200 text-xs font-bold text-center">
+              🔒 Gradebook &amp; Assessment Marks evaluation tabs are restricted for your role. Contact Platform SuperAdmin.
             </div>
           ) : (
-            <div className="flex items-center gap-2 p-1.5 bg-white dark:bg-[#1B1E28] rounded-2xl border border-[#E7EAF3] dark:border-slate-800 shadow-sm overflow-x-auto">
-              {allowedMarksTabs.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setActiveMarksTab(t.key)}
-                  className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-                    activeMarksTab === t.key
-                      ? 'bg-[#5B4BFF] text-white shadow-md shadow-[#5B4BFF]/25 ring-2 ring-[#5B4BFF]/30'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                  }`}
-                >
-                  <span>{t.icon}</span>
-                  <span>{t.label}</span>
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-1.5 p-1.5 bg-white dark:bg-[#1B1E28] rounded-2xl border border-[#E7EAF3] dark:border-slate-800 shadow-sm overflow-x-auto">
+                {allowedMarksTabs.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setActiveMarksTab(t.key)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                      activeMarksTab === t.key
+                        ? 'bg-gradient-to-r from-[#5B4BFF] to-[#7867FF] text-white shadow-md shadow-[#5B4BFF]/25'
+                        : 'text-[#4E5969] dark:text-slate-400 hover:text-[#1B1E28] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span>{t.icon}</span>
+                    <span>{t.label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="hidden md:flex items-center gap-2 text-[11px] font-semibold text-[#4E5969] dark:text-slate-400 bg-white dark:bg-[#1B1E28] px-3.5 py-2 rounded-xl border border-[#E7EAF3] dark:border-slate-800">
+                <span>Tip: Use</span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#00C48C] font-black border border-emerald-200">📊 Excel Mark Evaluation</span>
+                <span>for bulk UT / MID / PREU / EXTU marks</span>
+              </div>
             </div>
           )}
 
           {/* ═══════════════════════════════════════════════════════════════════════ */}
           {/* STEP 1: 6-STEP HIERARCHICAL CASCADING BAR (Order: College->Course->Branch->Batch->Sem->Subj) */}
           {/* ═══════════════════════════════════════════════════════════════════════ */}
-          <div className="p-6 rounded-[22px] bg-white dark:bg-[#1B1E28] border border-[#E7EAF3] dark:border-slate-800 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E7EAF3] dark:border-slate-800 pb-3">
-              <h3 className="text-xs font-black text-[#11141A] dark:text-white uppercase tracking-wider flex items-center gap-2">
+          <div className="p-4 sm:p-5 rounded-[22px] bg-white dark:bg-[#1B1E28] border border-[#E7EAF3] dark:border-slate-800 shadow-sm space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E7EAF3] dark:border-slate-800 pb-2.5">
+              <h3 className="text-xs font-black text-[#1B1E28] dark:text-white uppercase tracking-wider flex items-center gap-2">
                 <span className="w-5 h-5 rounded-full bg-[#F36C21] text-white flex items-center justify-center text-[10px] font-bold">1</span>
-                STEP 1: SELECT HIERARCHY (1. COLLEGE → 2. COURSE → 3. BRANCH → 4. BATCH → 5. SEMESTER → 6. SUBJECT)
+                STEP 1: SELECT HIERARCHY (COLLEGE → COURSE → BRANCH → BATCH → SEMESTER → SUBJECT)
               </h3>
-              <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-[#F36C21]/10 text-[#F36C21] border border-[#F36C21]/20">
-                Rule 1–5 Strict Standard
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#F36C21]/10 text-[#F36C21] border border-[#F36C21]/20">
+                Master Hierarchy
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
               {/* 1. College (colg_cd) */}
               <div>
                 <label className="block text-[10px] font-bold text-[#F36C21] uppercase mb-1">1. College *</label>
@@ -1920,6 +1930,10 @@ export default function AdminAssessmentMarksPage() {
 
         </main>
       </div>
+      <MarksExcelModal
+        isOpen={showMarksExcelModal}
+        onClose={() => setShowMarksExcelModal(false)}
+      />
     </div>
   );
 }

@@ -23,7 +23,6 @@ import { Public } from '../common/decorators/public.decorator';
 
 @ApiTags('Admin Master')
 @ApiBearerAuth()
-@Public()
 @Controller('admin-master')
 export class AdminMasterController {
   constructor(private readonly adminMasterService: AdminMasterService) {}

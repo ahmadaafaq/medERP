@@ -28,6 +28,7 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
   ],
   '/dashboard/admin/assessment-marks': [
     { role: 'ADMIN', menuKey: 'admin_assessment_marks', label: 'Assessment Marks & Upload' },
+    { role: 'ADMIN', menuKey: 'admin_assessment', label: 'Assessment Marks & Upload' },
   ],
   '/dashboard/admin/attendance': [
     { role: 'ADMIN', menuKey: 'admin_attendance', label: 'Daily Attendance' },
@@ -787,10 +788,10 @@ export function verifyRouteAccess({
 
   // If route is explicitly registered in ROUTE_REGISTRY
   if (matchingConfigs && matchingConfigs.length > 0) {
-    // Find config that matches the current user's role (HOD inherits all FACULTY permissions)
-    const roleConfig = matchingConfigs.find((c) => c.role === roleUpper || (roleUpper === 'HOD' && c.role === 'FACULTY'));
+    // Find all configs that match the current user's role (HOD inherits all FACULTY permissions)
+    const roleConfigs = matchingConfigs.filter((c) => c.role === roleUpper || (roleUpper === 'HOD' && c.role === 'FACULTY'));
 
-    if (!roleConfig) {
+    if (roleConfigs.length === 0) {
       // Route is registered for other roles, but not this one
       return {
         allowed: false,
@@ -799,23 +800,25 @@ export function verifyRouteAccess({
       };
     }
 
-    // Check if the required menuKey is enabled in tenant permissions
-    const requiredKey = roleConfig.menuKey;
-    const normKey = requiredKey.toLowerCase().trim().replace(/[\/\-\.]+/g, '_');
+    // Check if any of the required menuKeys is enabled in tenant permissions
     const pathAsKey = normPath.replace(/^\/dashboard\/?/, '').replace(/[\/\-\.]+/g, '_');
-
-    const hasPermission =
-      enabledKeys.has(requiredKey) ||
-      enabledKeys.has(normKey) ||
-      enabledKeys.has(normPath) ||
-      enabledKeys.has(pathAsKey);
+    const hasPermission = roleConfigs.some((rc) => {
+      const requiredKey = rc.menuKey;
+      const normKey = requiredKey.toLowerCase().trim().replace(/[\/\-\.]+/g, '_');
+      return (
+        enabledKeys.has(requiredKey) ||
+        enabledKeys.has(normKey) ||
+        enabledKeys.has(normPath) ||
+        enabledKeys.has(pathAsKey)
+      );
+    });
 
     if (!hasPermission) {
       return {
         allowed: false,
-        reason: `The module '${roleConfig.label}' (${normPath}) has been disabled for your institution by the Super Administrator.`,
-        moduleLabel: roleConfig.label,
-        requiredKey: roleConfig.menuKey,
+        reason: `The module '${roleConfigs[0].label}' (${normPath}) has been disabled for your institution by the Super Administrator.`,
+        moduleLabel: roleConfigs[0].label,
+        requiredKey: roleConfigs[0].menuKey,
       };
     }
 

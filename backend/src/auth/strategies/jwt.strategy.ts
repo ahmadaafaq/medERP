@@ -28,8 +28,10 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(private config: ConfigService) {
     const jwtSecret =
       config.get<string>('jwt.secret') ||
-      process.env.JWT_SECRET ||
-      'change_me_to_a_super_long_random_string_at_least_64_chars';
+      process.env.JWT_SECRET;
+    if (!jwtSecret) {
+      throw new Error('FATAL: JWT_SECRET is not configured in environment variables.');
+    }
 
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
@@ -43,13 +45,10 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
             const match = req.headers.cookie.match(/auth_token=([^;]+)/);
             if (match) token = match[1];
           }
-          if (!token && req && req.query && req.query.token) {
-            token = req.query.token;
-          }
           return token;
         },
       ]),
-      ignoreExpiration: true, // Prevents session disruptions during active attendance marking
+      ignoreExpiration: false,
       secretOrKey: jwtSecret,
     });
   }

@@ -25,7 +25,6 @@ import { RolesGuard } from '../common/guards/roles.guard';
 
 @ApiTags('College Master')
 @ApiBearerAuth()
-@Public()
 @Controller('college-master')
 export class CollegeMasterController {
   constructor(private readonly collegeMasterService: CollegeMasterService) {}

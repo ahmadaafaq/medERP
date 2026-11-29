@@ -1,5 +1,7 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { TenantSchemaService } from '../database/tenant-schema.service';
+import * as XLSX from 'xlsx';
+import type * as ExcelJS from 'exceljs';
 import { CreateExamPaperDto, SubmitResultDto } from './dto/examination.dto';
 import {
   computePaperScore,
@@ -3271,6 +3273,682 @@ export class ExaminationService {
     } catch (err: any) {
       throw new BadRequestException(err.message || 'Failed to send reminder');
     }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // EXCEL MARK EVALUATION (UT / MID / PREU / EXTU) — PREVIEW, TEMPLATE & UPLOAD
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  private parseExamTypes(rawExams?: string | string[]): string[] {
+    const allowed = ['UT', 'MID', 'PREU', 'EXTU'];
+    const list = Array.isArray(rawExams)
+      ? rawExams
+      : String(rawExams || 'UT')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean);
+    const unique = Array.from(new Set(list.filter((e) => allowed.includes(e))));
+    return unique.length > 0 ? unique : ['UT'];
+  }
+
+  private parseExamTotals(rawTotals?: any): Record<string, number> {
+    const defaults: Record<string, number> = { UT: 30, MID: 50, PREU: 100, EXTU: 100 };
+    if (!rawTotals) return defaults;
+    try {
+      const obj = typeof rawTotals === 'string' ? JSON.parse(rawTotals) : rawTotals;
+      for (const k of ['UT', 'MID', 'PREU', 'EXTU']) {
+        const v = Number(obj?.[k]);
+        if (!isNaN(v) && v > 0) defaults[k] = v;
+      }
+    } catch {}
+    return defaults;
+  }
+
+  private async ensureExamMarksTable(slug: string) {
+    await this.tenantSchemaService.queryInTenant(
+      slug,
+      `CREATE TABLE IF NOT EXISTS exam_marks_bulk (
+         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+         student_id UUID NOT NULL,
+         subject_id UUID NOT NULL,
+         subject_code VARCHAR(100),
+         exam_type VARCHAR(20) NOT NULL,
+         obt_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
+         total_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
+         course_cd VARCHAR(50),
+         branch_cd VARCHAR(50),
+         batch_cd VARCHAR(50),
+         sem_cd VARCHAR(20),
+         sec_cd VARCHAR(20),
+         marked_by UUID,
+         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         CONSTRAINT uq_exam_marks_bulk UNIQUE (student_id, subject_id, exam_type, sem_cd)
+       )`,
+    ).catch(() => {});
+  }
+
+  async getExcelMarksPreview(tenantSlug: string, query: any) {
+    const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    const schema = `tenant_${slug}`;
+    const examTypes = this.parseExamTypes(query.exams);
+
+    await this.ensureExamMarksTable(slug);
+
+    const ds = this.tenantSchemaService.getDataSource();
+    const tenantRows = await ds
+      .query(`SELECT code, slug, name FROM public.tenants WHERE LOWER(slug) = $1 LIMIT 1`, [slug.toLowerCase()])
+      .catch(() => []);
+    const colgCd = String(query.collegeCode || tenantRows[0]?.code || slug).trim();
+
+    const courseCd = String(query.courseCd || query.course_cd || '').trim();
+    const rawBranch = String(query.branchCd || query.branch_cd || query.departmentId || '').trim();
+    const rawBatch = String(query.batchId || query.batch_cd || '').trim();
+    const semCd = String(query.semester || query.sem_cd || '').replace(/\D/g, '').trim() || '1';
+    const rawSec = String(query.section || query.sec_cd || 'ALL').trim();
+    const secCd = rawSec.toUpperCase() === 'ALL' ? 'ALL' : rawSec;
+
+    // 1. Resolve Branch / Department
+    let deptId = '';
+    let deptName = '';
+    let branchCd = rawBranch;
+    if (rawBranch && rawBranch !== 'ALL') {
+      const deptRows = await ds
+        .query(
+          `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
+          [rawBranch],
+        )
+        .catch(() => []);
+      if (deptRows[0]) {
+        deptId = deptRows[0].id;
+        deptName = deptRows[0].name || '';
+        branchCd = deptRows[0].branch_cd || deptRows[0].code || rawBranch;
+      }
+    }
+
+    // 2. Resolve Batch
+    let batchUuid = '';
+    let batchCd = rawBatch;
+    let batchYear = '';
+    if (rawBatch && rawBatch !== 'ALL') {
+      const bRows = await ds
+        .query(
+          `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
+          [rawBatch],
+        )
+        .catch(() => []);
+      if (bRows[0]) {
+        batchUuid = bRows[0].id;
+        batchCd = bRows[0].batch_cd || bRows[0].code || rawBatch;
+        batchYear = String(bRows[0].year || '').trim();
+      }
+    }
+
+    // 3. Resolve Section UUID
+    let sectionUuid = '';
+    if (secCd && secCd !== 'ALL') {
+      const secRows = await ds
+        .query(
+          `SELECT id, code, name FROM "${schema}".sections WHERE (LOWER(code) = LOWER($1) OR LOWER(name) ILIKE $2) LIMIT 1`,
+          [secCd, `%${secCd}%`],
+        )
+        .catch(() => []);
+      if (secRows[0]) sectionUuid = secRows[0].id;
+    }
+
+    // 4. Fetch Subjects from Subject Master
+    const allSubjects = await ds
+      .query(
+        `SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+      )
+      .catch(() =>
+        ds
+          .query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+          .catch(() => []),
+      );
+
+    const allOfferings = await ds
+      .query(`SELECT subject_id, subject_code, course_cd, branch_cd, semester, batch_id FROM "${schema}".subject_offerings WHERE is_active = true`)
+      .catch(() => []);
+
+    const matchedSubjects = allSubjects.filter((s: any) => {
+      const sCrs = String(s.course_cd || '').trim().toLowerCase();
+      const sBr = String(s.branch_cd || '').trim().toLowerCase();
+      const sDept = String(s.department_id || '').trim().toLowerCase();
+      const sSem = String(s.semester || '').replace(/\D/g, '').trim();
+
+      if (courseCd && courseCd !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) return false;
+      if (branchCd && branchCd !== 'ALL') {
+        const brLow = branchCd.toLowerCase();
+        const deptLow = deptId.toLowerCase();
+        if (sBr && sBr !== brLow && sBr !== courseCd.toLowerCase() && (!deptLow || sDept !== deptLow)) return false;
+      }
+      if (semCd) {
+        if (sSem && sSem !== semCd) return false;
+        if (!sSem && allOfferings.length > 0) {
+          const hasOff = allOfferings.some((o: any) => String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code));
+          if (hasOff) {
+            const matchesOff = allOfferings.some(
+              (o: any) =>
+                (String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code)) &&
+                (!o.semester || String(o.semester).replace(/\D/g, '') === semCd) &&
+                (!courseCd || !o.course_cd || String(o.course_cd).toLowerCase() === courseCd.toLowerCase()),
+            );
+            if (!matchesOff) return false;
+          }
+        }
+      }
+      return true;
+    });
+
+    // 5. Fetch Students (joining student_admissions just like Student Directory)
+    const allStudents = await ds
+      .query(
+        `SELECT DISTINCT ON (s.id)
+                s.id, s.rollno, s.registration_no, s.name,
+                COALESCE(sa.course_code, s.course_cd) AS course_cd,
+                sa.course_id::text AS sa_course_id,
+                COALESCE(sa.branch_id::text, s.branch_id::text) AS branch_id,
+                sa.branch_code AS sa_branch_code,
+                sa.branch_name AS sa_branch_name,
+                s.department_id::text AS department_id,
+                COALESCE(sa.batch_id::text, s.batch_id::text) AS batch_id,
+                COALESCE(sa.batch_code, s.batch_cd) AS batch_cd,
+                s.admission_year::text AS admission_year,
+                s.section_id::text AS section_id
+         FROM "${schema}".students s
+         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
+         WHERE COALESCE(s.is_active, true) = true
+         ORDER BY s.id`,
+      )
+      .catch(() => []);
+
+    const matchedStudents = allStudents
+      .filter((st: any) => {
+        const stCrs = String(st.course_cd || '').trim().toLowerCase();
+        const stSaCrsId = String(st.sa_course_id || '').trim().toLowerCase();
+        const stDept = String(st.department_id || '').trim().toLowerCase();
+        const stBr = String(st.branch_id || '').trim().toLowerCase();
+        const stSaBrCode = String(st.sa_branch_code || '').trim().toLowerCase();
+        const stSaBrName = String(st.sa_branch_name || '').trim().toLowerCase();
+        const stBatchId = String(st.batch_id || '').trim().toLowerCase();
+        const stBatchCd = String(st.batch_cd || '').trim().toLowerCase();
+        const stAdmYear = String(st.admission_year || '').trim().toLowerCase();
+
+        if (courseCd && courseCd !== 'ALL') {
+          const crsLow = courseCd.toLowerCase();
+          if ((stCrs || stSaCrsId) && stCrs !== crsLow && stSaCrsId !== crsLow) return false;
+        }
+        if (branchCd && branchCd !== 'ALL') {
+          const brLow = branchCd.toLowerCase();
+          const rawBrLow = rawBranch.toLowerCase();
+          const deptLow = deptId.toLowerCase();
+          const deptNameLow = deptName.toLowerCase();
+          if (stDept || stBr || stSaBrCode || stSaBrName) {
+            const ok =
+              (deptLow && (stDept === deptLow || stBr === deptLow)) ||
+              stBr === brLow ||
+              stBr === rawBrLow ||
+              stDept === brLow ||
+              stDept === rawBrLow ||
+              stSaBrCode === brLow ||
+              stSaBrCode === rawBrLow ||
+              (deptNameLow && stSaBrName && (stSaBrName.includes(deptNameLow) || deptNameLow.includes(stSaBrName)));
+            if (!ok) return false;
+          }
+        }
+        if (batchCd && batchCd !== 'ALL') {
+          if (stBatchId || stBatchCd || stAdmYear) {
+            const targets = [batchUuid, batchCd, batchYear, rawBatch].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+            if (!targets.includes(stBatchId) && !targets.includes(stBatchCd) && !targets.includes(stAdmYear)) return false;
+          }
+        }
+        if (secCd && secCd !== 'ALL' && sectionUuid && st.section_id && String(st.section_id) !== String(sectionUuid)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a: any, b: any) => {
+        const ka = String(a.rollno || a.registration_no || a.name || '').toLowerCase();
+        const kb = String(b.rollno || b.registration_no || b.name || '').toLowerCase();
+        return ka.localeCompare(kb, undefined, { numeric: true });
+      });
+
+    // 6. Fetch saved marks for preview
+    const markMap = new Map<string, { obt: number; total: number }>();
+    if (matchedSubjects.length > 0 && matchedStudents.length > 0) {
+      const subjIds = matchedSubjects.map((s: any) => String(s.id));
+      const studIds = matchedStudents.map((st: any) => String(st.id));
+      const markRows = await ds
+        .query(
+          `SELECT student_id::text AS student_id, subject_id::text AS subject_id, exam_type, obt_marks, total_marks
+           FROM "${schema}".exam_marks_bulk
+           WHERE subject_id::text = ANY($1::text[])
+             AND student_id::text = ANY($2::text[])
+             AND exam_type = ANY($3::text[])
+             AND COALESCE(sem_cd, '') = COALESCE($4, '')`,
+          [subjIds, studIds, examTypes, semCd],
+        )
+        .catch(() => []);
+
+      for (const m of markRows) {
+        markMap.set(`${m.student_id}::${m.subject_id}::${String(m.exam_type).toUpperCase()}`, {
+          obt: Number(m.obt_marks || 0),
+          total: Number(m.total_marks || 0),
+        });
+      }
+    }
+
+    const formattedStudents = matchedStudents.map((st: any, idx: number) => {
+      const marks: Record<string, Record<string, { obt: number; total: number }>> = {};
+      let totalObt = 0;
+      let totalMax = 0;
+
+      for (const subj of matchedSubjects) {
+        marks[String(subj.id)] = {};
+        for (const ex of examTypes) {
+          const rec = markMap.get(`${st.id}::${subj.id}::${ex}`);
+          if (rec) {
+            marks[String(subj.id)][ex] = rec;
+            totalObt += rec.obt;
+            totalMax += rec.total;
+          }
+        }
+      }
+
+      const overallPct = totalMax > 0 ? Number(((totalObt / totalMax) * 100).toFixed(1)) : null;
+
+      return {
+        sl_no: idx + 1,
+        id: st.id,
+        roll_no: (st.rollno && String(st.rollno).trim()) || (st.registration_no && String(st.registration_no).trim()) || '',
+        registration_no: st.registration_no || '',
+        student_name: st.name || 'Student',
+        colg_cd: colgCd,
+        course_cd: courseCd || st.course_cd || '',
+        branch_cd: branchCd || '',
+        batch_cd: batchCd || st.batch_cd || '',
+        sem_cd: semCd,
+        sec_cd: secCd,
+        marks,
+        total_obt: totalObt,
+        total_max: totalMax,
+        overall_pct: overallPct,
+      };
+    });
+
+    return {
+      codes: {
+        colg_cd: colgCd,
+        course_cd: courseCd,
+        branch_cd: branchCd,
+        batch_cd: batchCd,
+        sem_cd: semCd,
+        sec_cd: secCd,
+      },
+      examTypes,
+      subjects: matchedSubjects.map((s: any) => ({
+        id: s.id,
+        code: s.code || s.id,
+        name: s.name || s.code,
+      })),
+      students: formattedStudents,
+    };
+  }
+
+  async generateExcelMarksTemplate(tenantSlug: string, query: any): Promise<{ buffer: Buffer; filename: string }> {
+    const preview = await this.getExcelMarksPreview(tenantSlug, query);
+    const { codes, examTypes, subjects, students } = preview;
+    const examTotals = this.parseExamTotals(query.examTotals);
+
+    const ExcelJS = require('exceljs') as typeof import('exceljs');
+    const wb = new ExcelJS.Workbook();
+    const sheetTitle = `Marks_${codes.course_cd || 'Sheet'}`.slice(0, 31);
+    const ws = wb.addWorksheet(sheetTitle, {
+      views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
+    });
+
+    const baseHeaders = ['sl_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
+    const examColors: Record<string, string> = {
+      UT: 'FF4F46E5',
+      MID: 'FF0D9488',
+      PREU: 'FFD97706',
+      EXTU: 'FFE11D48',
+    };
+    const headerBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFFFFFFF' } },
+      left: { style: 'thin', color: { argb: 'FFFFFFFF' } },
+      bottom: { style: 'thin', color: { argb: 'FFFFFFFF' } },
+      right: { style: 'thin', color: { argb: 'FFFFFFFF' } },
+    };
+    const cellBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+
+    const r1 = ws.getRow(1);
+    const r2 = ws.getRow(2);
+    const r3 = ws.getRow(3);
+    r1.height = 36;
+    r2.height = 22;
+    r3.height = 20;
+
+    // Columns A..I merged vertically across Rows 1..3
+    baseHeaders.forEach((h, idx) => {
+      const colNum = idx + 1;
+      const cell = r1.getCell(colNum);
+      cell.value = h;
+      ws.mergeCells(1, colNum, 3, colNum);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2D2575' } };
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = headerBorder;
+      r2.getCell(colNum).border = headerBorder;
+      r3.getCell(colNum).border = headerBorder;
+    });
+
+    const colsPerSubject = examTypes.length * 2;
+
+    // Dynamic Subject + ExamType (UT/MID/PREU/EXTU) + (OBT M | Total M) headers
+    subjects.forEach((subj: any, sIdx: number) => {
+      const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
+      const subjEndCol = subjStartCol + colsPerSubject - 1;
+      const colorArgb = subjectColors[sIdx % subjectColors.length];
+      const subjNameLower = String(subj.name || subj.code || '').trim().toLowerCase();
+      const subjCode = String(subj.code || '').trim();
+
+      const topCell = r1.getCell(subjStartCol);
+      topCell.value =
+        subjNameLower && subjNameLower !== subjCode.toLowerCase()
+          ? {
+              richText: [
+                { text: `${subjNameLower}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
+                { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
+              ],
+            }
+          : subjCode;
+
+      if (subjEndCol > subjStartCol) {
+        ws.mergeCells(1, subjStartCol, 1, subjEndCol);
+      }
+      topCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colorArgb } };
+      topCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+      topCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      for (let c = subjStartCol; c <= subjEndCol; c++) {
+        r1.getCell(c).border = headerBorder;
+      }
+
+      examTypes.forEach((ex, eIdx) => {
+        const exStartCol = subjStartCol + eIdx * 2;
+        const exEndCol = exStartCol + 1;
+        const exCell = r2.getCell(exStartCol);
+        exCell.value = ex;
+        ws.mergeCells(2, exStartCol, 2, exEndCol);
+        exCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: examColors[ex] || 'FF4F46E5' } };
+        exCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        exCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        exCell.border = headerBorder;
+        r2.getCell(exEndCol).border = headerBorder;
+
+        const obtCell = r3.getCell(exStartCol);
+        obtCell.value = 'OBT M';
+        obtCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF231C5C' } };
+        obtCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+        obtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        obtCell.border = headerBorder;
+
+        const totCell = r3.getCell(exEndCol);
+        totCell.value = 'Total M';
+        totCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF231C5C' } };
+        totCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+        totCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        totCell.border = headerBorder;
+      });
+    });
+
+    // Student rows (Row 4+)
+    students.forEach((st: any, rowIdx: number) => {
+      const row = ws.getRow(4 + rowIdx);
+      row.height = 20;
+      const isEven = rowIdx % 2 === 1;
+      const rowBg = isEven ? 'FFF8FAFC' : 'FFFFFFFF';
+
+      const vals = [st.sl_no, st.roll_no, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      vals.forEach((v, cIdx) => {
+        const c = row.getCell(cIdx + 1);
+        c.value = v;
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
+        c.font = { name: 'Calibri', size: 10, bold: cIdx === 1 || cIdx === 2, color: { argb: 'FF1E293B' } };
+        c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
+        c.border = cellBorder;
+      });
+
+      subjects.forEach((subj: any, sIdx: number) => {
+        const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
+        examTypes.forEach((ex, eIdx) => {
+          const exStartCol = subjStartCol + eIdx * 2;
+          const saved = st.marks?.[String(subj.id)]?.[ex];
+
+          const obtC = row.getCell(exStartCol);
+          obtC.value = saved && saved.total > 0 ? saved.obt : '';
+          obtC.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isEven ? 'FFFFFBEB' : 'FFFFFFFF' } };
+          obtC.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+          obtC.alignment = { horizontal: 'center', vertical: 'middle' };
+          obtC.border = cellBorder;
+
+          const totC = row.getCell(exStartCol + 1);
+          totC.value = saved && saved.total > 0 ? saved.total : examTotals[ex];
+          totC.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isEven ? 'FFF1F5F9' : 'FFF8FAFC' } };
+          totC.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF475569' } };
+          totC.alignment = { horizontal: 'center', vertical: 'middle' };
+          totC.border = cellBorder;
+        });
+      });
+    });
+
+    const baseWidths = [7, 16, 26, 11, 14, 14, 10, 9, 9];
+    baseWidths.forEach((w, idx) => {
+      ws.getColumn(idx + 1).width = w;
+    });
+    for (let c = baseHeaders.length + 1; c <= baseHeaders.length + subjects.length * colsPerSubject; c++) {
+      ws.getColumn(c).width = 10;
+    }
+
+    const outBuf = await wb.xlsx.writeBuffer();
+    const buffer = Buffer.from(outBuf as ArrayBuffer);
+    const exTag = examTypes.join('_');
+    const filename = `FORMAT_MARKS_${codes.course_cd || 'ALL'}_SEM${codes.sem_cd}_${exTag}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+    return { buffer, filename };
+  }
+
+  async uploadExcelMarks(tenantSlug: string, body: any, user?: any) {
+    const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    const schema = `tenant_${slug}`;
+    if (!body?.fileBase64) {
+      throw new BadRequestException('No Excel file data provided.');
+    }
+
+    await this.ensureExamMarksTable(slug);
+
+    const base64Data = String(body.fileBase64).replace(/^data:.*?;base64,/, '');
+    const buffer = Buffer.from(base64Data, 'base64');
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const firstSheet = wb.SheetNames[0];
+    if (!firstSheet) {
+      throw new BadRequestException('Uploaded Excel workbook has no sheets.');
+    }
+
+    const ws = wb.Sheets[firstSheet];
+    const rows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+    if (rows.length < 4) {
+      throw new BadRequestException('Excel sheet must have 3 header rows (Subject, Exam Type, OBT M / Total M) and at least one student row (Row 4+).');
+    }
+
+    const row1 = rows[0] || [];
+    const row2 = rows[1] || [];
+    const row3 = rows[2] || [];
+
+    const ds = this.tenantSchemaService.getDataSource();
+    const [allSubjects, allStudents] = await Promise.all([
+      ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => []),
+      ds.query(`SELECT id, rollno, registration_no, name FROM "${schema}".students`).catch(() => []),
+    ]);
+
+    const subjectByCode = new Map<string, any>();
+    for (const s of allSubjects) {
+      if (s.code) subjectByCode.set(String(s.code).trim().toUpperCase(), s);
+      if (s.id) subjectByCode.set(String(s.id).trim().toUpperCase(), s);
+    }
+
+    const studentByRoll = new Map<string, any>();
+    const studentByName = new Map<string, any>();
+    for (const st of allStudents) {
+      if (st.rollno) studentByRoll.set(String(st.rollno).trim().toUpperCase(), st);
+      if (st.registration_no) studentByRoll.set(String(st.registration_no).trim().toUpperCase(), st);
+      if (st.name) studentByName.set(String(st.name).trim().toLowerCase(), st);
+    }
+
+    // Parse column pairs starting at index 9 (carry forward merged subject code from row1)
+    let activeSubjHeader = '';
+    const markCols: Array<{ subj: any; examType: string; obtCol: number; totCol: number }> = [];
+    const allowedExams = new Set(['UT', 'MID', 'PREU', 'EXTU']);
+
+    for (let c = 9; c < Math.max(row1.length, row2.length, row3.length); c += 2) {
+      const r1Val = String(row1[c] || '').trim();
+      if (r1Val) activeSubjHeader = r1Val;
+      const examVal = String(row2[c] || '').trim().toUpperCase();
+      if (!activeSubjHeader || !allowedExams.has(examVal)) continue;
+
+      const parts = activeSubjHeader.split(/[\r\n]+/).map((p) => p.trim()).filter(Boolean);
+      let subj = subjectByCode.get(activeSubjHeader.toUpperCase());
+      if (!subj) {
+        for (const part of parts) {
+          subj = subjectByCode.get(part.toUpperCase());
+          if (subj) break;
+        }
+      }
+      if (!subj) continue;
+
+      markCols.push({ subj, examType: examVal, obtCol: c, totCol: c + 1 });
+    }
+
+    if (markCols.length === 0) {
+      throw new BadRequestException('No valid Subject + Exam Type (UT/MID/PREU/EXTU) columns found. Please use the downloaded Excel template.');
+    }
+
+    const dataRows = rows.slice(3).filter((r) => r && (String(r[1] || '').trim() || String(r[2] || '').trim()));
+    if (dataRows.length === 0) {
+      throw new BadRequestException('No student rows found in Excel file.');
+    }
+
+    const sampleRow = dataRows[0];
+    const courseCd = String(sampleRow[4] || body.courseCd || '').trim();
+    const branchCd = String(sampleRow[5] || body.branchCd || '').trim();
+    const batchCd = String(sampleRow[6] || body.batchId || '').trim();
+    const semCd = String(sampleRow[7] || body.semester || '1').replace(/\D/g, '').trim() || '1';
+    const secCd = String(sampleRow[8] || body.section || 'ALL').trim() || 'ALL';
+    const userId = user?.id || user?.sub || null;
+    const markedBy = userId && this.isUUID(userId) ? userId : null;
+
+    let recordsSaved = 0;
+    let recordsUnchanged = 0;
+    const matchedStudents = new Set<string>();
+    const unmatchedRollNos: string[] = [];
+    const fallbackTotals = this.parseExamTotals(body?.examTotals);
+
+    for (const mc of markCols) {
+      for (const r of dataRows) {
+        const rollStr = String(r[1] || '').trim();
+        const nameStr = String(r[2] || '').trim();
+        const rawObt = String(r[mc.obtCol] ?? '').trim();
+        const rawTot = String(r[mc.totCol] ?? '').trim();
+        if (rawObt === '') continue;
+
+        const obtVal = parseFloat(rawObt);
+        const totVal = rawTot !== '' ? parseFloat(rawTot) : fallbackTotals[mc.examType];
+        if (isNaN(obtVal) || isNaN(totVal) || totVal <= 0) continue;
+
+        const st =
+          (rollStr && studentByRoll.get(rollStr.toUpperCase())) ||
+          (nameStr && studentByName.get(nameStr.toLowerCase()));
+        if (!st) {
+          if (rollStr && !unmatchedRollNos.includes(rollStr)) unmatchedRollNos.push(rollStr);
+          continue;
+        }
+
+        matchedStudents.add(st.id);
+        const clampedObt = Math.min(Math.max(0, obtVal), totVal);
+
+        const existing = await ds
+          .query(
+            `SELECT obt_marks, total_marks FROM "${schema}".exam_marks_bulk
+             WHERE student_id = $1 AND subject_id = $2 AND exam_type = $3 AND COALESCE(sem_cd, '') = COALESCE($4, '')
+             LIMIT 1`,
+            [st.id, mc.subj.id, mc.examType, semCd],
+          )
+          .catch(() => []);
+
+        if (
+          existing[0] &&
+          Number(existing[0].obt_marks) === clampedObt &&
+          Number(existing[0].total_marks) === totVal
+        ) {
+          recordsUnchanged++;
+          continue;
+        }
+
+        await ds.query(
+          `INSERT INTO "${schema}".exam_marks_bulk (
+             id, student_id, subject_id, subject_code, exam_type, obt_marks, total_marks,
+             course_cd, branch_cd, batch_cd, sem_cd, sec_cd, marked_by, created_at, updated_at
+           ) VALUES (
+             gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW()
+           )
+           ON CONFLICT (student_id, subject_id, exam_type, sem_cd)
+           DO UPDATE SET
+             obt_marks = EXCLUDED.obt_marks,
+             total_marks = EXCLUDED.total_marks,
+             course_cd = EXCLUDED.course_cd,
+             branch_cd = EXCLUDED.branch_cd,
+             batch_cd = EXCLUDED.batch_cd,
+             sec_cd = EXCLUDED.sec_cd,
+             marked_by = EXCLUDED.marked_by,
+             updated_at = NOW()`,
+          [
+            st.id,
+            mc.subj.id,
+            mc.subj.code,
+            mc.examType,
+            clampedObt,
+            totVal,
+            courseCd || null,
+            branchCd || null,
+            batchCd || null,
+            semCd,
+            secCd,
+            markedBy,
+          ],
+        );
+        recordsSaved++;
+      }
+    }
+
+    return {
+      success: true,
+      message:
+        recordsSaved === 0 && recordsUnchanged > 0
+          ? `No changes detected — ${recordsUnchanged} mark record(s) already match and were kept as-is.`
+          : `Mark evaluation uploaded! ${recordsSaved} record(s) saved${recordsUnchanged > 0 ? `, ${recordsUnchanged} unchanged` : ''}.`,
+      summary: {
+        recordsSaved,
+        recordsUnchanged,
+        studentsMatched: matchedStudents.size,
+        unmatchedRollNos,
+      },
+    };
   }
 }
 

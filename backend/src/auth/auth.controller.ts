@@ -95,121 +95,51 @@ export class AuthController {
     return this.authService.changePassword(user.sub, user.tenantSlug, dto);
   }
 
-  @Public()
+  @ApiBearerAuth()
+  @Roles(UserRole.SUPER_ADMIN)
   @Post('owner/change-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Platform Owner Change Password' })
   @ApiResponse({ status: 200, description: 'Owner password changed successfully.' })
-  async ownerChangePassword(@Body() dto: { currentPassword: string; newPassword: string }) {
-    return this.authService.ownerChangePassword(dto);
+  async ownerChangePassword(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: { currentPassword: string; newPassword: string },
+  ) {
+    return this.authService.ownerChangePassword(dto, user?.sub);
   }
 
-  @Public()
+  @ApiBearerAuth()
   @Get('me')
   @ApiOperation({ summary: 'Get current authenticated user profile' })
   @ApiResponse({ status: 200, description: 'Returns authenticated user payload and profile details.' })
   async getMe(
     @CurrentUser() user: JwtPayload,
     @TenantSlug() tenantSlug: string,
-    @Req() req: any,
   ) {
-    let activeUser = user;
-    if (!activeUser || !activeUser.sub) {
-      const authHeader = req.headers?.authorization || req.headers?.Authorization;
-      if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-        try {
-          const token = authHeader.split(' ')[1];
-          const payloadBase64 = token.split('.')[1];
-          if (payloadBase64) {
-            const parsed = JSON.parse(Buffer.from(payloadBase64, 'base64').toString('utf8'));
-            activeUser = {
-              sub: parsed.sub || parsed.id || req.headers?.['x-user-id'] || '',
-              email: parsed.email || '',
-              role: (parsed.role || req.headers?.['x-user-role'] || 'STUDENT') as UserRole,
-              tenantId: parsed.tenantId || '',
-              tenantSlug: parsed.tenantSlug || tenantSlug || '',
-            };
-          }
-        } catch {}
-      }
-    }
-    if (!activeUser || !activeUser.sub) {
-      activeUser = {
-        sub: req.headers?.['x-user-id'] || req.headers?.['x-user-reg-no'] || '',
-        email: '',
-        role: (req.headers?.['x-user-role'] || 'STUDENT') as UserRole,
-        tenantId: '',
-        tenantSlug: tenantSlug || '',
-      };
-    }
-    return this.authService.getMe(activeUser, tenantSlug);
+    return this.authService.getMe(user, user?.tenantSlug || tenantSlug);
   }
 
-  @Public()
+  @ApiBearerAuth()
   @Patch('profile')
   @ApiOperation({ summary: 'Update student or faculty profile and bio' })
   async updateProfilePatch(
+    @CurrentUser() user: JwtPayload,
     @TenantSlug() tenantSlug: string,
     @Body() dto: any,
-    @Req() req: any,
   ) {
-    let tokenSub = '';
-    let tokenRole = '';
-    if (req.headers?.authorization?.startsWith('Bearer ')) {
-      try {
-        const parts = req.headers.authorization.substring(7).split('.');
-        if (parts.length === 3) {
-          const parsed = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
-          tokenSub = parsed.sub || parsed.id || '';
-          tokenRole = parsed.role || '';
-        }
-      } catch {}
-    }
-
-    const slug = tenantSlug || dto?.tenant || '';
-    const regNo = req.headers?.['x-user-reg-no'] || dto?.student_reg_no || dto?.registration_no || '';
-    const userRole = req.headers?.['x-user-role'] || tokenRole || dto?.role || (regNo ? 'STUDENT' : 'FACULTY');
-    const user = {
-      sub: tokenSub || req.headers?.['x-user-id'] || regNo || dto?.userId || '',
-      registration_no: regNo,
-      emp_id: req.headers?.['x-user-id'] || dto?.emp_id || dto?.empId || '',
-      role: userRole,
-      email: dto?.email || req.headers?.['x-user-email'] || '',
-    };
+    const slug = user?.tenantSlug || tenantSlug || '';
     return this.authService.updateProfile(slug, user, dto);
   }
 
-  @Public()
+  @ApiBearerAuth()
   @Put('profile')
   @ApiOperation({ summary: 'Update student or faculty profile and bio' })
   async updateProfilePut(
+    @CurrentUser() user: JwtPayload,
     @TenantSlug() tenantSlug: string,
     @Body() dto: any,
-    @Req() req: any,
   ) {
-    let tokenSub = '';
-    let tokenRole = '';
-    if (req.headers?.authorization?.startsWith('Bearer ')) {
-      try {
-        const parts = req.headers.authorization.substring(7).split('.');
-        if (parts.length === 3) {
-          const parsed = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
-          tokenSub = parsed.sub || parsed.id || '';
-          tokenRole = parsed.role || '';
-        }
-      } catch {}
-    }
-
-    const slug = tenantSlug || dto?.tenant || '';
-    const regNo = req.headers?.['x-user-reg-no'] || dto?.student_reg_no || dto?.registration_no || '';
-    const userRole = req.headers?.['x-user-role'] || tokenRole || dto?.role || (regNo ? 'STUDENT' : 'FACULTY');
-    const user = {
-      sub: tokenSub || req.headers?.['x-user-id'] || regNo || dto?.userId || '',
-      registration_no: regNo,
-      emp_id: req.headers?.['x-user-id'] || dto?.emp_id || dto?.empId || '',
-      role: userRole,
-      email: dto?.email || req.headers?.['x-user-email'] || '',
-    };
+    const slug = user?.tenantSlug || tenantSlug || '';
     return this.authService.updateProfile(slug, user, dto);
   }
 

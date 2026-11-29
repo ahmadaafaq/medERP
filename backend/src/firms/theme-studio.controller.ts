@@ -24,7 +24,6 @@ export class ThemeStudioController {
    * GET /api/v1/owner/theme-studio/:tenantId
    */
   @Get('owner/theme-studio/:tenantId')
-  @Public()
   async getThemeStudioData(@Param('tenantId') tenantId: string) {
     return await this.themeStudioService.getThemeStudioData(tenantId);
   }
@@ -34,7 +33,6 @@ export class ThemeStudioController {
    * PUT /api/v1/owner/theme-studio/:tenantId/draft
    */
   @Put('owner/theme-studio/:tenantId/draft')
-  @Public()
   async saveDraft(
     @Param('tenantId') tenantId: string,
     @Body() body: { draft_config: any; updated_by?: string },
@@ -51,7 +49,6 @@ export class ThemeStudioController {
    * POST /api/v1/owner/theme-studio/:tenantId/publish
    */
   @Post('owner/theme-studio/:tenantId/publish')
-  @Public()
   async publishTheme(
     @Param('tenantId') tenantId: string,
     @Body() body: { theme_config: any; published_by?: string; notes?: string },
@@ -69,7 +66,6 @@ export class ThemeStudioController {
    * POST /api/v1/owner/theme-studio/:tenantId/revert/:version
    */
   @Post('owner/theme-studio/:tenantId/revert/:version')
-  @Public()
   async revertToVersion(
     @Param('tenantId') tenantId: string,
     @Param('version', ParseIntPipe) version: number,
@@ -87,7 +83,6 @@ export class ThemeStudioController {
    * GET /api/v1/tenants/:tenantId/theme/active
    */
   @Get('tenants/:tenantId/theme/active')
-  @Public()
   async getActiveTenantTheme(@Param('tenantId') tenantId: string) {
     return await this.firmsService.getTenantTheme(tenantId);
   }

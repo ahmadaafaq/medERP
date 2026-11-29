@@ -84,7 +84,6 @@ export class PlacementDriveController {
     };
   }
 
-  @Public()
   @Post('import-preview')
   @UseInterceptors(FileInterceptor('file'))
   async previewExcelImport(
@@ -97,7 +96,6 @@ export class PlacementDriveController {
     return this.placementDriveService.previewExcelImport(tenantSlug, file.buffer, file.originalname);
   }
 
-  @Public()
   @Post('import-confirm')
   async confirmExcelImport(
     @TenantSlug() tenantSlug: string,
@@ -108,7 +106,6 @@ export class PlacementDriveController {
     return this.placementDriveService.confirmExcelImport(tenantSlug, dto, user);
   }
 
-  @Public()
   @Get('student/offers')
   async getStudentOffers(
     @TenantSlug() tenantSlug: string,
@@ -118,7 +115,6 @@ export class PlacementDriveController {
     return this.placementDriveService.getStudentOffers(tenantSlug, user);
   }
 
-  @Public()
   @Patch('offers/:appId/respond')
   async respondToOffer(
     @TenantSlug() tenantSlug: string,
@@ -130,7 +126,6 @@ export class PlacementDriveController {
     return this.placementDriveService.respondToOffer(tenantSlug, appId, dto, user);
   }
 
-  @Public()
   @Get('export')
   async exportPlacementData(
     @TenantSlug() tenantSlug: string,
@@ -145,7 +140,6 @@ export class PlacementDriveController {
     });
   }
 
-  @Public()
   @Get('template')
   async downloadTemplate(@Request() req: any) {
     const fs = require('fs');
@@ -163,7 +157,6 @@ export class PlacementDriveController {
     return { success: false, message: 'Template file not found' };
   }
 
-  @Public()
   @Post('create')
   async createPlacementDrive(
     @TenantSlug() tenantSlug: string,
@@ -174,7 +167,6 @@ export class PlacementDriveController {
     return this.placementDriveService.createPlacementDrive(tenantSlug, dto, user);
   }
 
-  @Public()
   @Get('list')
   async listPlacementDrives(
     @TenantSlug() tenantSlug: string,
@@ -187,7 +179,6 @@ export class PlacementDriveController {
     return this.placementDriveService.listPlacementDrives(slug, user, status);
   }
 
-  @Public()
   @Get('dashboard/summary')
   async getDashboardSummary(
     @TenantSlug() tenantSlug: string,
@@ -197,7 +188,6 @@ export class PlacementDriveController {
     return this.placementDriveService.getDashboardSummary(tenantSlug, user);
   }
 
-  @Public()
   @Get('reports/student-placement-status')
   async getPlacementStatusReports(
     @TenantSlug() tenantSlug: string,
@@ -207,7 +197,6 @@ export class PlacementDriveController {
     return this.placementDriveService.getPlacementStatusReports(slug, query);
   }
 
-  @Public()
   @Get(':id')
   async getPlacementDriveById(
     @TenantSlug() tenantSlug: string,
@@ -216,7 +205,6 @@ export class PlacementDriveController {
     return this.placementDriveService.getPlacementDriveById(tenantSlug, id);
   }
 
-  @Public()
   @Get(':id/nominated-projects')
   async getNominatedProjectsForDrive(
     @TenantSlug() tenantSlug: string,
@@ -225,7 +213,6 @@ export class PlacementDriveController {
     return this.placementDriveService.getNominatedProjectsForDrive(tenantSlug, id);
   }
 
-  @Public()
   @Post('apply')
   async applyToPlacementDrive(
     @TenantSlug() tenantSlug: string,
@@ -236,7 +223,6 @@ export class PlacementDriveController {
     return this.placementDriveService.applyToPlacementDrive(tenantSlug, dto, user);
   }
 
-  @Public()
   @Patch('applicant/:appId/status')
   async updateApplicantStatusByParam(
     @TenantSlug() tenantSlug: string,
@@ -253,7 +239,6 @@ export class PlacementDriveController {
     } as UpdateApplicantStatusDto);
   }
 
-  @Public()
   @Patch('shortlist')
   async updateApplicantStatus(
     @TenantSlug() tenantSlug: string,
@@ -265,7 +250,6 @@ export class PlacementDriveController {
     return this.placementDriveService.updateApplicantStatus(slug, dto);
   }
 
-  @Public()
   @Patch(':id')
   async updatePlacementDrive(
     @TenantSlug() tenantSlug: string,
@@ -277,7 +261,6 @@ export class PlacementDriveController {
     return this.placementDriveService.updatePlacementDrive(tenantSlug, id, dto, user);
   }
 
-  @Public()
   @Delete(':id')
   async deletePlacementDrive(
     @TenantSlug() tenantSlug: string,

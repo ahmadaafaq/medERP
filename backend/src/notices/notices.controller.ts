@@ -146,7 +146,6 @@ export class NoticesController {
     };
   }
 
-  @Public()
   @Get('notices/attachments/:filename')
   @ApiOperation({ summary: 'Stream or download notice attachment file' })
   async serveNoticeAttachment(
@@ -204,7 +203,6 @@ export class NoticesController {
   // ──────────────────────────────────────────────────────────────────────────
   // ADMIN NOTICE ENDPOINTS
   // ──────────────────────────────────────────────────────────────────────────
-  @Public()
   @Post('admin/notices')
   @ApiOperation({ summary: 'Compose and send a new targeted notice' })
   async createNotice(
@@ -219,7 +217,6 @@ export class NoticesController {
     return { success: true, data, message: 'Notice sent successfully' };
   }
 
-  @Public()
   @Get('admin/notices')
   @ApiOperation({ summary: 'List notices composed by admin with reach and read analytics' })
   async listAdminNotices(
@@ -232,7 +229,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Post('admin/notices/preview-recipients')
   @ApiOperation({ summary: 'Preview live recipient count for audience targeting rules' })
   async previewRecipients(
@@ -245,7 +241,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('admin/notices/:id/read-report')
   @ApiOperation({ summary: 'Get detailed per-recipient read receipt report for a notice' })
   async getReadReport(
@@ -260,7 +255,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('admin/notices/:id')
   @ApiOperation({ summary: 'Get admin notice detail' })
   async getAdminNotice(
@@ -273,7 +267,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Delete('admin/notices/:id')
   @ApiOperation({ summary: 'Delete a notice' })
   async deleteNotice(
@@ -414,7 +407,6 @@ export class NoticesController {
     return { userId, userRole, courseCd, branchCd, deptId, batchCd };
   }
 
-  @Public()
   @Get('notices')
   @ApiOperation({ summary: 'Get notices targeted to the logged-in user' })
   async getMyNotices(
@@ -434,7 +426,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('notices/unread-count')
   @ApiOperation({ summary: 'Get unread notice badge counts for logged-in user' })
   async getUnreadCount(
@@ -453,7 +444,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('notices/:id')
   @ApiOperation({ summary: 'Get full notice detail and mark as read' })
   async getNoticeDetail(
@@ -468,7 +458,6 @@ export class NoticesController {
     return { success: true, data };
   }
 
-  @Public()
   @Patch('notices/:id/read')
   @ApiOperation({ summary: 'Mark notice as read for current user' })
   async markRead(
@@ -482,7 +471,6 @@ export class NoticesController {
     return this.noticesService.markAsRead(id, userId || '', slug);
   }
 
-  @Public()
   @Patch('notices/:id/acknowledge')
   @ApiOperation({ summary: 'Acknowledge circular receipt' })
   async acknowledge(

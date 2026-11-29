@@ -7,7 +7,6 @@ import { Public } from '../common/decorators/public.decorator';
 export class AnalyticsController {
   constructor(private readonly analyticsService: AnalyticsService) {}
 
-  @Public()
   @Get('dashboard/college')
   async getCollegeKpis(
     @Tenant() tenantSlug?: string,
@@ -17,7 +16,6 @@ export class AnalyticsController {
     return this.analyticsService.getCollegeKpis(slug);
   }
 
-  @Public()
   @Get('compliance-report')
   async getComplianceReport(
     @Tenant() tenantSlug?: string,
@@ -41,7 +39,6 @@ export class AnalyticsController {
     });
   }
 
-  @Public()
   @Post('punch')
   async recordPunch(
     @Body() body: { punchType: 'IN' | 'OUT'; facultyId?: string; time?: string },

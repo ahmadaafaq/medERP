@@ -18,13 +18,11 @@ import { Public } from '../common/decorators/public.decorator';
 
 @ApiTags('Student Master')
 @ApiBearerAuth()
-@Public()
 @UseGuards(RolesGuard)
 @Controller('student-master')
 export class StudentMasterController {
   constructor(private readonly studentMasterService: StudentMasterService) {}
 
-  @Public()
   @Get()
   @ApiOperation({ summary: 'List all students with filters' })
   async listStudents(
@@ -63,7 +61,6 @@ export class StudentMasterController {
     }, user);
   }
 
-  @Public()
   @Get('hustle-board')
   @ApiOperation({ summary: 'Get authentic college-wide topper & hustle board merit rankings' })
   async getHustleBoard(
@@ -152,7 +149,6 @@ export class StudentMasterController {
 
   @Get('import-template')
   @ApiOperation({ summary: 'Download dynamic Excel (.xlsx) student import template with tenant-scoped courses & branches' })
-  @Public()
   async downloadImportTemplate(
     @TenantSlug() tenantSlug: string,
     @Res() res: Response,

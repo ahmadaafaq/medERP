@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   ForbiddenException,
+  NotFoundException,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -49,65 +50,83 @@ export class AuthService {
     const rawInput = dto.email.trim();
     const searchIdentifier = rawInput.toLowerCase();
 
-    // Owner Login check
-    const isOwnerIdentifier = ['nornx', 'nornx@mederp.app', 'owner', 'superadmin', 'admin@nornx.com'].includes(searchIdentifier);
-    if (isOwnerIdentifier) {
-      let isOwnerMatch = false;
-      try {
-        const ownerRows = await this.ds.query(
-          `SELECT id, password_hash, email, name FROM public.super_admins WHERE username = 'nornx' OR email = 'nornx@mederp.app' LIMIT 1`
-        );
-        if (ownerRows.length > 0) {
-          isOwnerMatch = await bcrypt.compare(dto.password, ownerRows[0].password_hash);
-        }
-      } catch (err: any) {
-        this.logger.warn(`Could not check public.super_admins: ${err.message}`);
+    // Dynamic Platform Owner / SuperAdmin Login check against public.super_admins
+    let ownerRow: any = null;
+    try {
+      const ownerRows = await this.ds.query(
+        `SELECT id, username, email, password_hash, name, role, is_active, must_change_password, failed_login_count, locked_until
+         FROM public.super_admins
+         WHERE LOWER(COALESCE(username, '')) = $1 OR LOWER(email) = $1
+         LIMIT 1`,
+        [searchIdentifier],
+      );
+      ownerRow = ownerRows[0] || null;
+    } catch (err: any) {
+      this.logger.warn(`Could not check public.super_admins: ${err.message}`);
+    }
+
+    if (ownerRow) {
+      if (!ownerRow.is_active) {
+        throw new ForbiddenException('Platform owner account is deactivated.');
       }
-
-      // Fallback default
-      if (!isOwnerMatch && (dto.password === 'nornx@med' || dto.password === 'nornx')) {
-        isOwnerMatch = true;
+      if (ownerRow.locked_until && new Date(ownerRow.locked_until) > new Date()) {
+        const unlockAt = new Date(ownerRow.locked_until).toLocaleTimeString();
+        throw new ForbiddenException(`Account locked. Try again after ${unlockAt}`);
       }
+      const isOwnerMatch = ownerRow.password_hash
+        ? await bcrypt.compare(dto.password, ownerRow.password_hash)
+        : false;
 
-      if (isOwnerMatch) {
-        const payload: JwtPayload = {
-          sub: '00000000-0000-0000-0000-000000000001',
-          email: 'nornx@mederp.app',
-          role: UserRole.SUPER_ADMIN,
-          tenantId: null,
-          tenantSlug: null,
-          colgCd: '1',
-          collegeName: 'MedERP Multi-Tenant SaaS Platform',
-        };
-
-        const accessToken = this.jwtService.sign(payload, {
-          expiresIn: this.config.get<string>('jwt.accessExpires') || '24h',
+      if (!isOwnerMatch) {
+        await this.handleFailedLogin(ownerRow.id, 'public', ownerRow.failed_login_count ?? 0);
+        throw new UnauthorizedException({
+          statusCode: 401,
+          errorCode: 'INVALID_PASSWORD',
+          message: 'Incorrect password for Platform Owner account.',
         });
-
-        const refreshToken = this.jwtService.sign(
-          { sub: payload.sub, type: 'refresh', role: UserRole.SUPER_ADMIN },
-          { expiresIn: '7d' },
-        );
-
-        this.logger.log('Platform Owner Login: nornx [SUPER_ADMIN]');
-
-        return {
-          accessToken,
-          refreshToken,
-          mustChangePassword: false,
-          user: {
-            id: payload.sub,
-            email: 'nornx@mederp.app',
-            name: 'NORNX Platform Owner',
-            role: 'SUPER_ADMIN',
-            isOwner: true,
-            tenantSlug: null,
-            collegeName: 'MedERP Multi-Tenant SaaS Platform',
-          },
-        };
-      } else {
-        throw new UnauthorizedException('Invalid platform owner credentials');
       }
+
+      await this.ds.query(
+        `UPDATE public.super_admins SET failed_login_count=0, locked_until=NULL, last_login_at=NOW() WHERE id=$1`,
+        [ownerRow.id],
+      ).catch(() => {});
+
+      const ownerRole = (ownerRow.role as UserRole) || UserRole.SUPER_ADMIN;
+      const payload: JwtPayload = {
+        sub: ownerRow.id,
+        email: ownerRow.email,
+        role: ownerRole,
+        tenantId: null,
+        tenantSlug: null,
+        colgCd: null,
+        collegeName: 'MedERP Multi-Tenant SaaS Platform',
+      };
+
+      const accessToken = this.jwtService.sign(payload, {
+        expiresIn: this.config.get<string>('jwt.accessExpires') || '24h',
+      });
+
+      const refreshToken = this.jwtService.sign(
+        { sub: payload.sub, type: 'refresh', role: ownerRole },
+        { expiresIn: '7d' },
+      );
+
+      this.logger.log(`Platform Owner Login: ${ownerRow.username || ownerRow.email} [${ownerRole}]`);
+
+      return {
+        accessToken,
+        refreshToken,
+        mustChangePassword: Boolean(ownerRow.must_change_password),
+        user: {
+          id: payload.sub,
+          email: ownerRow.email,
+          name: ownerRow.name || 'Platform Owner',
+          role: ownerRole,
+          isOwner: true,
+          tenantSlug: null,
+          collegeName: 'MedERP Multi-Tenant SaaS Platform',
+        },
+      };
     }
 
     const explicitTenantProvided = Boolean(tenantSlug && tenantSlug.trim());
@@ -1918,37 +1937,40 @@ export class AuthService {
   /**
    * Platform Owner change password
    */
-  async ownerChangePassword(dto: { currentPassword: string; newPassword: string }) {
+  async ownerChangePassword(dto: { currentPassword: string; newPassword: string }, ownerId?: string) {
     if (!dto.currentPassword || !dto.newPassword) {
       throw new BadRequestException('Both currentPassword and newPassword are required');
     }
 
-    if (dto.newPassword.length < 6) {
-      throw new BadRequestException('New password must be at least 6 characters long');
+    if (dto.newPassword.length < 8) {
+      throw new BadRequestException('New password must be at least 8 characters long');
+    }
+
+    if (!ownerId) {
+      throw new UnauthorizedException('Authenticated owner identity is required');
     }
 
     const rows = await this.ds.query(
-      `SELECT id, password_hash FROM public.super_admins WHERE username = 'nornx' LIMIT 1`
+      `SELECT id, password_hash FROM public.super_admins WHERE id = $1 LIMIT 1`,
+      [ownerId],
     );
 
-    let isCurrentValid = false;
-    if (rows.length > 0) {
-      isCurrentValid = await bcrypt.compare(dto.currentPassword, rows[0].password_hash);
-    } else if (dto.currentPassword === 'nornx@med') {
-      isCurrentValid = true;
+    if (rows.length === 0) {
+      throw new NotFoundException('Platform owner account not found');
     }
 
+    const isCurrentValid = await bcrypt.compare(dto.currentPassword, rows[0].password_hash);
     if (!isCurrentValid) {
       throw new BadRequestException('Invalid current password');
     }
 
-    const newHash = await bcrypt.hash(dto.newPassword, 10);
+    const newHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
     await this.ds.query(
-      `UPDATE public.super_admins SET password_hash = $1, updated_at = NOW() WHERE username = 'nornx'`,
-      [newHash]
+      `UPDATE public.super_admins SET password_hash = $1, must_change_password = false, updated_at = NOW() WHERE id = $2`,
+      [newHash, ownerId],
     );
 
-    this.logger.log('Platform Owner password updated successfully');
+    this.logger.log(`Platform Owner password updated successfully for id=${ownerId}`);
     return {
       success: true,
       message: 'Owner password changed successfully. You can now login with your new password.',

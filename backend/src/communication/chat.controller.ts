@@ -26,7 +26,6 @@ import { Public } from '../common/decorators/public.decorator';
 
 @ApiTags('Chat & Communication')
 @ApiBearerAuth()
-@Public()
 @Controller('chat')
 export class ChatController {
   constructor(private readonly chatService: ChatService) {}
@@ -198,7 +197,6 @@ export class ChatController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('attachments/file/:slug/:filename')
   @ApiOperation({ summary: 'Stream/download uploaded chat file' })
   async serveAttachmentFile(

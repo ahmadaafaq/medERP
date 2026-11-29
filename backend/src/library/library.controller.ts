@@ -23,13 +23,11 @@ export class LibraryController {
     return this.libraryService.createBook(tenantSlug, dto);
   }
 
-  @Public()
   @Get('books')
   async getBooks(@Tenant() tenantSlug: string, @Query() query: QueryBooksDto) {
     return this.libraryService.getBooks(tenantSlug, query);
   }
 
-  @Public()
   @Post('books/sync')
   async syncDigitalBooks(@Tenant() tenantSlug: string, @Body() dto: SyncDigitalBooksDto) {
     return this.libraryService.syncFromSrms(
@@ -39,7 +37,6 @@ export class LibraryController {
     );
   }
 
-  @Public()
   @Post('books/bulk')
   async bulkUpsertBooks(@Tenant() tenantSlug: string, @Body() dto: BulkUpsertDigitalBooksDto) {
     return this.libraryService.bulkUpsertDigitalBooks(tenantSlug, dto.books || [], dto.colg_cd || '1');

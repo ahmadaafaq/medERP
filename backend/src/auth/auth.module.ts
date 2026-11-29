@@ -14,14 +14,20 @@ import { DatabaseModule } from '../database/database.module';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('jwt.secret'),
-        signOptions: {
-          expiresIn: config.get<string>('jwt.expiresIn'),
-          issuer: 'unicampus-erp',
-          audience: 'unicampus-client',
-        },
-      }),
+      useFactory: (config: ConfigService) => {
+        const secret = config.get<string>('jwt.secret') || process.env.JWT_SECRET;
+        if (!secret) {
+          throw new Error('FATAL: JWT_SECRET is not configured.');
+        }
+        return {
+          secret,
+          signOptions: {
+            expiresIn: config.get<string>('jwt.accessExpires') || '24h',
+            issuer: 'unicampus-erp',
+            audience: 'unicampus-client',
+          },
+        };
+      },
     }),
   ],
   providers: [AuthService, JwtStrategy],

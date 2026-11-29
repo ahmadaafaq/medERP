@@ -402,31 +402,70 @@ export class MenuRegistryService implements OnModuleInit {
     await this.dataSource.query(`DELETE FROM public.menu_registry WHERE role = 'ADMIN' AND menu_key = 'admin_attendance_reports'`).catch(() => {});
     await this.dataSource.query(`DELETE FROM public.menu_registry WHERE role = 'STUDENT' AND menu_key = 'student_biometric'`).catch(() => {});
 
-    for (const item of items) {
-      const applicableMode = item.applicable_firm_mode || 'BOTH';
+    if (items.length > 0) {
+      // Deduplicate by unique constraint (role, menu_key) so bulk ON CONFLICT DO UPDATE never affects a row twice
+      const uniqueByRoleKey = new Map<string, MenuManifestItemDto>();
+      for (const item of items) {
+        uniqueByRoleKey.set(`${item.role}::${item.menu_key}`, item);
+      }
+      const uniqueItems = Array.from(uniqueByRoleKey.values());
 
-      await this.dataSource.query(
-        `INSERT INTO public.menu_registry (
-          role, menu_key, menu_label, route_path, parent_menu_key, sort_order, applicable_firm_mode, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-        ON CONFLICT (role, menu_key) DO UPDATE SET
-          menu_label = EXCLUDED.menu_label,
-          route_path = EXCLUDED.route_path,
-          parent_menu_key = EXCLUDED.parent_menu_key,
-          sort_order = EXCLUDED.sort_order,
-          applicable_firm_mode = EXCLUDED.applicable_firm_mode,
-          updated_at = NOW()`,
-        [
-          item.role,
-          item.menu_key,
-          item.menu_label,
-          item.route_path,
-          item.parent_menu_key || null,
-          item.sort_order ?? 0,
-          applicableMode,
-        ],
-      );
-      count++;
+      // Ensure all manifest roles exist in menu_role_enum cleanly (runs DDL only if a new role appears)
+      const enumRows: { enumlabel: string }[] = await this.dataSource.query(
+        `SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'menu_role_enum'`,
+      ).catch(() => []);
+      const validRoles = new Set(enumRows.map((r) => r.enumlabel));
+      for (const r of Array.from(new Set(uniqueItems.map((i) => String(i.role))))) {
+        if (!validRoles.has(r) && /^[A-Z_]+$/.test(r)) {
+          await this.dataSource.query(`ALTER TYPE menu_role_enum ADD VALUE IF NOT EXISTS '${r}'`).catch(() => {});
+          validRoles.add(r);
+        }
+      }
+      const safeItems = validRoles.size > 0 ? uniqueItems.filter((i) => validRoles.has(String(i.role))) : uniqueItems;
+
+      if (safeItems.length > 0) {
+        const roles = safeItems.map((item) => item.role);
+        const menuKeys = safeItems.map((item) => item.menu_key);
+        const menuLabels = safeItems.map((item) => item.menu_label);
+        const routePaths = safeItems.map((item) => item.route_path);
+        const parentMenuKeys = safeItems.map((item) => item.parent_menu_key || null);
+        const sortOrders = safeItems.map((item) => item.sort_order ?? 0);
+        const applicableModes = safeItems.map((item) => item.applicable_firm_mode || 'BOTH');
+
+        await this.dataSource.query(
+          `INSERT INTO public.menu_registry (
+            role, menu_key, menu_label, route_path, parent_menu_key, sort_order, applicable_firm_mode, created_at, updated_at
+          )
+          SELECT
+            u.role::menu_role_enum,
+            u.menu_key,
+            u.menu_label,
+            u.route_path,
+            u.parent_menu_key,
+            u.sort_order,
+            u.applicable_firm_mode::applicable_firm_mode_enum,
+            NOW(),
+            NOW()
+          FROM unnest(
+            $1::text[],
+            $2::text[],
+            $3::text[],
+            $4::text[],
+            $5::text[],
+            $6::integer[],
+            $7::text[]
+          ) AS u(role, menu_key, menu_label, route_path, parent_menu_key, sort_order, applicable_firm_mode)
+          ON CONFLICT (role, menu_key) DO UPDATE SET
+            menu_label = EXCLUDED.menu_label,
+            route_path = EXCLUDED.route_path,
+            parent_menu_key = EXCLUDED.parent_menu_key,
+            sort_order = EXCLUDED.sort_order,
+            applicable_firm_mode = EXCLUDED.applicable_firm_mode,
+            updated_at = NOW()`,
+          [roles, menuKeys, menuLabels, routePaths, parentMenuKeys, sortOrders, applicableModes],
+        );
+        count = safeItems.length;
+      }
     }
 
     // Clean up any remaining duplicates for the same role and route_path

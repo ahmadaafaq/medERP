@@ -25,7 +25,6 @@ export class TenantsThemeController {
    * GET /api/v1/tenants/:tenantId/theme
    */
   @Get(':tenantId/theme')
-  @Public()
   async getTenantTheme(@Param('tenantId') tenantId: string) {
     return await this.firmsService.getTenantTheme(tenantId);
   }
@@ -35,7 +34,6 @@ export class TenantsThemeController {
    * GET /api/v1/tenants/theme?tenant=srms-cet-bareilly
    */
   @Get('theme/resolve')
-  @Public()
   async resolveTheme(@Query('tenant') tenantSlug?: string) {
     if (!tenantSlug) return null;
     return await this.firmsService.getTenantTheme(tenantSlug);
@@ -46,7 +44,6 @@ export class TenantsThemeController {
    * PUT /api/v1/tenants/:tenantId/theme
    */
   @Put(':tenantId/theme')
-  @Public()
   async updateTenantTheme(
     @Param('tenantId') tenantId: string,
     @Body() dto: UpdateTenantThemeDto,
@@ -59,7 +56,6 @@ export class TenantsThemeController {
    * POST /api/v1/tenants/:tenantId/theme/logo
    */
   @Post(':tenantId/theme/logo')
-  @Public()
   async uploadTenantLogo(
     @Param('tenantId') tenantId: string,
     @Body() body: { file_name?: string; file_type?: string; base64_data?: string; image_url?: string },
@@ -80,7 +76,6 @@ export class TenantsThemeController {
    * POST /api/v1/tenants/:tenantId/theme/favicon
    */
   @Post(':tenantId/theme/favicon')
-  @Public()
   async uploadTenantFavicon(
     @Param('tenantId') tenantId: string,
     @Body() body: { file_name?: string; file_type?: string; base64_data?: string; favicon_url?: string },

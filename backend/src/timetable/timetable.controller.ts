@@ -17,7 +17,6 @@ import { TenantSlug } from '../common/decorators/tenant.decorator';
 export class TimetableController {
   constructor(private readonly timetableService: TimetableService) { }
 
-  @Public()
   @Get()
   @ApiOperation({ summary: 'List all timetable slots with filters' })
   @ApiQuery({ name: 'departmentId', required: false })
@@ -77,7 +76,6 @@ export class TimetableController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('student-schedule')
   @ApiOperation({ summary: 'Get current active lecture and weekly schedule for student portal' })
   @ApiQuery({ name: 'batchId', required: false })
@@ -109,7 +107,6 @@ export class TimetableController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('relevant-faculties')
   @ApiOperation({ summary: 'List relevant faculties (department + linked via Subject Linker)' })
   @ApiQuery({ name: 'subjectId', required: false })
@@ -123,7 +120,6 @@ export class TimetableController {
     return { success: true, data };
   }
 
-  @Public()
   @Post()
   @ApiOperation({ summary: 'Create a new timetable slot' })
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
@@ -135,7 +131,6 @@ export class TimetableController {
     return { success: true, data, message: 'Timetable slot created successfully' };
   }
 
-  @Public()
   @Put(':id')
   @ApiOperation({ summary: 'Update a timetable slot' })
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
@@ -148,7 +143,6 @@ export class TimetableController {
     return { success: true, data, message: 'Timetable slot updated successfully' };
   }
 
-  @Public()
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a timetable slot' })
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)

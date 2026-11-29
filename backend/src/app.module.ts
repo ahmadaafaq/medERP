@@ -1,6 +1,7 @@
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { DatabaseModule } from './database/database.module';
 import { AuthModule } from './auth/auth.module';
 import { TenantsModule } from './tenants/tenants.module';
@@ -30,6 +31,7 @@ import { InternshipsModule } from './internships/internships.module';
 import { IncubationCellModule } from './incubation-cell/incubation-cell.module';
 import { StudentCredentialsModule } from './student-credentials/student-credentials.module';
 import { ObeModule } from './obe/obe.module';
+import { DbSyncModule } from './db-sync/db-sync.module';
 import { TenantMiddleware } from './common/middleware/tenant.middleware';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { TenantIsolationGuard } from './common/guards/tenant-isolation.guard';
@@ -45,6 +47,7 @@ import { validationSchema } from './config/joi.validation';
       load: [configuration],
       validationSchema: validationSchema,
     }),
+    ThrottlerModule.forRoot([{ ttl: 60000, limit: 120 }]),
     DatabaseModule,
     AuthModule,
     TenantsModule,
@@ -74,8 +77,13 @@ import { validationSchema } from './config/joi.validation';
     IncubationCellModule,
     StudentCredentialsModule,
     ObeModule,
+    DbSyncModule,
   ],
   providers: [
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,

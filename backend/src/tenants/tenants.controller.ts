@@ -50,14 +50,12 @@ export class TenantsController {
     return this.tenantsService.findBySlug(slug);
   }
 
-  @Public()
   @Get(':slug/stats')
   @ApiOperation({ summary: 'Get tenant stats (students, faculty, departments, timetables, etc.)' })
   getStats(@Param('slug') slug: string) {
     return this.tenantsService.getTenantStats(slug);
   }
 
-  @Public()
   @Post('clean-data')
   @ApiOperation({ summary: 'Purge dummy / test data tenant-wise or modularly (Super Admin only)' })
   cleanData(@Body() dto: CleanTenantDto) {

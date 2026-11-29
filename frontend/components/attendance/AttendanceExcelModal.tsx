@@ -68,7 +68,7 @@ export default function AttendanceExcelModal({
   const [selectedBranch, setSelectedBranch] = useState('');
   const [selectedBatch, setSelectedBatch] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('1');
-  const [selectedSection, setSelectedSection] = useState('1');
+  const [selectedSection, setSelectedSection] = useState('ALL');
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
@@ -134,19 +134,24 @@ export default function AttendanceExcelModal({
     if (!isOpen || !selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
+      let rows: any[] = [];
       const res = await fetch(`/api/v1/college-master/courses?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
-      if (res && res.ok) {
-        const rows = extractArr(await res.json());
-        const mapped = rows.map((c: any) => ({
-          id: String(c.course_cd || c.code || c.id),
-          code: String(c.course_cd || c.code || c.id),
-          name: String(c.name || c.course_name || c.code),
-          raw: c,
-        }));
-        setCoursesList(mapped);
-        if (mapped.length > 0 && !mapped.some(m => m.code === selectedCourse)) {
-          setSelectedCourse(mapped[0].code);
-        }
+      if (res && res.ok) rows = extractArr(await res.json());
+      if (rows.length === 0 && slug.toLowerCase().includes('srms')) {
+        const sRes = await fetch(`/api/srms/courses?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
+        if (sRes && sRes.ok) rows = extractArr(await sRes.json());
+      }
+      const mapped = rows.map((c: any) => ({
+        id: String(c.course_cd || c.code || c.id),
+        code: String(c.course_cd || c.code || c.id),
+        name: String(c.name || c.course_name || c.code),
+        raw: c,
+      }));
+      setCoursesList(mapped);
+      if (mapped.length > 0 && !mapped.some(m => m.code === selectedCourse)) {
+        setSelectedCourse(mapped[0].code);
+      } else if (mapped.length === 0) {
+        setSelectedCourse('');
       }
     };
     load();
@@ -154,53 +159,92 @@ export default function AttendanceExcelModal({
 
   // 3. Load Branches
   useEffect(() => {
-    if (!isOpen || !selectedCollege || !selectedCourse) return;
+    if (!isOpen || !selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
-      const qp = new URLSearchParams({ tenant: slug, course_cd: selectedCourse });
+      let rawRows: any[] = [];
+      const qp = new URLSearchParams({ tenant: slug });
+      if (selectedCourse) qp.set('course_cd', selectedCourse);
       const res = await fetch(`/api/v1/college-master/branches?${qp.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
-      if (res && res.ok) {
-        let rows = extractArr(await res.json()).filter((b: any) => Boolean(b.course_cd || b.course_code || b.branch_cd));
-        const target = selectedCourse.toLowerCase();
-        const byCourse = rows.filter((b: any) => String(b.course_cd || b.course_code || '').toLowerCase() === target);
-        if (byCourse.length > 0) rows = byCourse;
-        const mapped = rows.map((b: any) => ({
-          id: String(b.id || b.branch_cd || b.code),
-          code: String(b.branch_cd || b.code || b.id),
-          name: String(b.name || b.department_name || b.code),
-          raw: b,
-        }));
-        setBranchesList(mapped);
-        if (mapped.length > 0) setSelectedBranch(mapped[0].id);
-        else setSelectedBranch('');
+      if (res && res.ok) rawRows = extractArr(await res.json());
+
+      if (rawRows.length === 0) {
+        const resAll = await fetch(`/api/v1/college-master/branches?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
+        if (resAll && resAll.ok) rawRows = extractArr(await resAll.json());
       }
+      if (rawRows.length === 0) {
+        const resDept = await fetch(`/api/v1/admin-master/departments?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
+        if (resDept && resDept.ok) rawRows = extractArr(await resDept.json());
+      }
+
+      const target = (selectedCourse || '').toLowerCase();
+      const byCourse = target
+        ? rawRows.filter((b: any) => String(b.course_cd || b.course_code || '').toLowerCase() === target)
+        : [];
+      const rows = byCourse.length > 0 ? byCourse : rawRows;
+
+      const mapped = rows.map((b: any) => ({
+        id: String(b.id || b.branch_cd || b.code),
+        code: String(b.branch_cd || b.code || b.id),
+        name: String(b.name || b.department_name || b.branch_name || b.code),
+        raw: b,
+      }));
+      setBranchesList(mapped);
+      if (mapped.length > 0) setSelectedBranch(mapped[0].id);
+      else setSelectedBranch('');
     };
     load();
   }, [isOpen, selectedCollege, selectedCourse]);
 
-  // 4. Load Batches
+  // 4. Load Batches (College -> Course -> Batches)
   useEffect(() => {
     if (!isOpen || !selectedCollege || !selectedCourse) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
-      const qp = new URLSearchParams({ tenant: slug, course_cd: selectedCourse });
-      if (selectedBranch) qp.set('branch_cd', selectedBranch);
-      const res = await fetch(`/api/v1/college-master/batches?${qp.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
-      if (res && res.ok) {
-        const rows = extractArr(await res.json());
-        const mapped = rows.map((b: any) => ({
-          id: String(b.id || b.batch_cd || b.code),
-          code: String(b.batch_cd || b.code || b.year || b.id),
-          name: String(b.name || `Batch ${b.year || b.code || b.id}`),
-          raw: b,
-        }));
-        setBatchesList(mapped);
-        if (mapped.length > 0) setSelectedBatch(mapped[0].code);
-        else setSelectedBatch('');
+      let rows: any[] = [];
+
+      // First try course-scoped batches
+      const qpCourse = new URLSearchParams({ tenant: slug, course_cd: selectedCourse });
+      const resCourse = await fetch(`/api/v1/college-master/batches?${qpCourse.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
+      if (resCourse && resCourse.ok) {
+        rows = extractArr(await resCourse.json());
+      }
+
+      // Fallback to all tenant batches if course-scoped returned empty
+      if (rows.length === 0) {
+        const qpAll = new URLSearchParams({ tenant: slug });
+        const resAll = await fetch(`/api/v1/college-master/batches?${qpAll.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
+        if (resAll && resAll.ok) {
+          rows = extractArr(await resAll.json());
+        }
+      }
+
+      const seen = new Set<string>();
+      const mapped: MasterOption[] = [];
+      for (const b of rows) {
+        const code = String(b.batch_cd || b.code || b.year || b.id);
+        if (!seen.has(code)) {
+          seen.add(code);
+          const yrLabel = b.name || (b.year ? `Batch ${b.year}` : `Batch ${code}`);
+          mapped.push({
+            id: String(b.id || code),
+            code,
+            name: yrLabel.includes(`(${code})`) ? yrLabel : `${yrLabel} (${code})`,
+            raw: b,
+          });
+        }
+      }
+      setBatchesList(mapped);
+      if (mapped.length > 0) {
+        if (!mapped.some(m => m.code === selectedBatch)) {
+          setSelectedBatch(mapped[0].code);
+        }
+      } else {
+        setSelectedBatch('ALL');
       }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse, selectedBranch]);
+  }, [isOpen, selectedCollege, selectedCourse]);
 
   // 5. Load Semesters
   useEffect(() => {
@@ -250,8 +294,8 @@ export default function AttendanceExcelModal({
       if (res && res.ok) {
         const rows = extractArr(await res.json());
         if (rows.length > 0) {
-          const seen = new Set<string>();
-          const mapped: MasterOption[] = [];
+          const seen = new Set<string>(['ALL']);
+          const mapped: MasterOption[] = [{ id: 'ALL', code: 'ALL', name: 'All Sections' }];
           for (const s of rows) {
             const code = String(s.code || s.name || s.id);
             if (!seen.has(code)) {
@@ -261,13 +305,16 @@ export default function AttendanceExcelModal({
           }
           setSectionsList(mapped);
           if (!mapped.some(m => m.code === selectedSection)) {
-            setSelectedSection(mapped[0].code);
+            setSelectedSection('ALL');
           }
           return;
         }
       }
-      setSectionsList([{ id: '1', code: '1', name: 'Section 1' }]);
-      setSelectedSection('1');
+      setSectionsList([
+        { id: 'ALL', code: 'ALL', name: 'All Sections' },
+        { id: '1', code: '1', name: 'Section 1' },
+      ]);
+      setSelectedSection('ALL');
     };
     load();
   }, [isOpen, selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSemester]);
@@ -500,7 +547,7 @@ export default function AttendanceExcelModal({
                   onChange={e => setSelectedBatch(e.target.value)}
                   className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold"
                 >
-                  {batchesList.length === 0 && <option value="">All Batches</option>}
+                  <option value="ALL">All Batches</option>
                   {batchesList.map(b => (
                     <option key={b.id} value={b.code}>{b.name}</option>
                   ))}

@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Headers, Req, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, Headers, Req, Res, UseGuards } from '@nestjs/common';
+import { Response } from 'express';
 import { ExaminationService } from './examination.service';
 import {
   CreateExamPaperDto, SubmitResultDto, CreateQuestionDto, PublishPaperDto,
@@ -17,7 +18,6 @@ export class ExaminationController {
 
   // ─── Question Paper CRUD ─────────────────────────────────────────────────
 
-  @Public()
   @Post('papers')
   async createPaper(
     @Tenant() tenantSlug: string,
@@ -27,7 +27,6 @@ export class ExaminationController {
     return this.examinationService.createPaper(tenantSlug, dto, user);
   }
 
-  @Public()
   @Get('papers')
   async getPapers(
     @Tenant() tenantSlug: string,
@@ -56,13 +55,11 @@ export class ExaminationController {
 
   // ─── Assessment Settings, Validation & Pure Scoring Endpoints ───────────
 
-  @Public()
   @Post('papers/validate')
   async validatePaper(@Body() dto: ValidatePaperDto) {
     return this.examinationService.validatePaper(dto.paperSnapshot);
   }
 
-  @Public()
   @Post('score/calculate')
   async calculateScore(
     @Tenant() tenantSlug: string,
@@ -71,7 +68,6 @@ export class ExaminationController {
     return this.examinationService.calculateScore(tenantSlug, dto);
   }
 
-  @Public()
   @Post('blueprint/generate')
   async autoGenerateBlueprint(
     @Tenant() tenantSlug: string,
@@ -80,13 +76,11 @@ export class ExaminationController {
     return this.examinationService.autoGenerateBlueprint(tenantSlug, dto);
   }
 
-  @Public()
   @Get('settings')
   async getAssessmentSettings(@Tenant() tenantSlug: string) {
     return this.examinationService.getAssessmentSettings(tenantSlug);
   }
 
-  @Public()
   @Patch('settings')
   async updateAssessmentSettings(
     @Tenant() tenantSlug: string,
@@ -95,7 +89,6 @@ export class ExaminationController {
     return this.examinationService.updateAssessmentSettings(tenantSlug, dto);
   }
 
-  @Public()
   @Post('papers/:id/duplicate')
   async duplicatePaper(
     @Tenant() tenantSlug: string,
@@ -109,7 +102,6 @@ export class ExaminationController {
   // ─── HOD Approval — Question Papers ─────────────────────────────────────
 
   /** Clerk: Submit question paper for HOD approval */
-  @Public()
   @Post('papers/submit-for-approval')
   async submitQPForApproval(
     @Tenant() tenantSlug: string,
@@ -121,7 +113,6 @@ export class ExaminationController {
   }
 
   /** Faculty: Submit question paper for DQAC Quality Audit */
-  @Public()
   @Post('papers/submit-for-dqac')
   async submitQPForDqac(
     @Tenant() tenantSlug: string,
@@ -149,7 +140,6 @@ export class ExaminationController {
   }
 
   /** HOD: Get pending question papers awaiting approval */
-  @Public()
   @Get('papers/pending-hod-approval')
   async getPendingQPForHod(
     @Tenant() tenantSlug: string,
@@ -177,7 +167,6 @@ export class ExaminationController {
   }
 
   /** HOD: Approve or reject a question paper */
-  @Public()
   @Post('papers/hod-action')
   async hodQPAction(
     @Tenant() tenantSlug: string,
@@ -188,7 +177,6 @@ export class ExaminationController {
   }
 
   /** DQAC: Get pending question papers awaiting quality audit */
-  @Public()
   @Get('papers/pending-dqac-approval')
   async getPendingQPForDqac(
     @Tenant() tenantSlug: string,
@@ -212,7 +200,6 @@ export class ExaminationController {
   }
 
   /** DQAC: Quality audit action on question paper */
-  @Public()
   @Post('papers/dqac-action')
   async dqacQPAction(
     @Tenant() tenantSlug: string,
@@ -223,7 +210,6 @@ export class ExaminationController {
   }
 
   /** Admin: Add review remarks or approve a question paper */
-  @Public()
   @Post('papers/admin-review')
   async adminQPReview(
     @Tenant() tenantSlug: string,
@@ -234,7 +220,6 @@ export class ExaminationController {
   }
 
   /** Admin: Get HOD-approved question papers (for printing) */
-  @Public()
   @Get('papers/approved')
   async getApprovedPapers(
     @Tenant() tenantSlug: string,
@@ -258,7 +243,6 @@ export class ExaminationController {
     });
   }
 
-  @Public()
   @Get('papers/:id')
   async getPaperById(
     @Tenant() tenantSlug: string,
@@ -268,7 +252,6 @@ export class ExaminationController {
     return this.examinationService.getPaperById(tenantSlug, id, user);
   }
 
-  @Public()
   @Delete('papers/:id')
   async deletePaper(
     @Tenant() tenantSlug: string,
@@ -281,7 +264,6 @@ export class ExaminationController {
   // ─── Timetable Draft Workflow (Clerk → HOD → Live) ──────────────────────
 
   /** Clerk: Create a timetable draft */
-  @Public()
   @Post('timetable-drafts')
   async createTimetableDraft(
     @Tenant() tenantSlug: string,
@@ -292,7 +274,6 @@ export class ExaminationController {
   }
 
   /** Clerk: Submit timetable draft for HOD approval */
-  @Public()
   @Post('timetable-drafts/submit-for-approval')
   async submitTimetableDraftForApproval(
     @Tenant() tenantSlug: string,
@@ -303,7 +284,6 @@ export class ExaminationController {
   }
 
   /** Clerk / HOD: List timetable drafts */
-  @Public()
   @Get('timetable-drafts')
   async getTimetableDrafts(
     @Tenant() tenantSlug: string,
@@ -314,7 +294,6 @@ export class ExaminationController {
   }
 
   /** HOD: Get pending timetable drafts for approval */
-  @Public()
   @Get('timetable-drafts/pending-hod-approval')
   async getPendingTimetableForHod(
     @Tenant() tenantSlug: string,
@@ -341,7 +320,6 @@ export class ExaminationController {
   }
 
   /** HOD: Approve or reject a timetable draft */
-  @Public()
   @Post('timetable-drafts/hod-action')
   async hodTimetableAction(
     @Tenant() tenantSlug: string,
@@ -352,7 +330,6 @@ export class ExaminationController {
   }
 
   /** Faculty / Students / Admin: Get approved/live timetable drafts */
-  @Public()
   @Get('timetable-drafts/approved')
   async getApprovedTimetable(
     @Tenant() tenantSlug: string,
@@ -363,7 +340,6 @@ export class ExaminationController {
   }
 
   /** Faculty: Get submitted/approved weeks with only this faculty's slots */
-  @Public()
   @Get('timetable-drafts/faculty-schedule')
   async getFacultySchedule(
     @Tenant() tenantSlug: string,
@@ -375,7 +351,6 @@ export class ExaminationController {
   }
 
   /** HOD: Get tracking compliance of all faculties across timetable drafts */
-  @Public()
   @Get('timetable-drafts/faculty-compliance')
   async getFacultyCompliance(
     @Tenant() tenantSlug: string,
@@ -385,7 +360,6 @@ export class ExaminationController {
   }
 
   /** HOD: Send urgent notification reminder to faculty for schedule planning */
-  @Public()
   @Post('timetable-drafts/remind-faculty')
   async remindFaculty(
     @Tenant() tenantSlug: string,
@@ -395,7 +369,6 @@ export class ExaminationController {
   }
 
   /** Clerk / Admin: Get a single timetable draft by ID */
-  @Public()
   @Get('timetable-drafts/:id')
   async getDraftById(
     @Tenant() tenantSlug: string,
@@ -405,7 +378,6 @@ export class ExaminationController {
   }
 
   /** Clerk / Admin: Delete a timetable draft */
-  @Public()
   @Delete('timetable-drafts/:id')
   async deleteTimetableDraft(
     @Tenant() tenantSlug: string,
@@ -415,7 +387,6 @@ export class ExaminationController {
   }
 
   /** Faculty: Link unit/topic/subtopic to a slot → mappingStatus = LINKED */
-  @Public()
   @Post('timetable-drafts/link-slot')
   async linkSlot(
     @Tenant() tenantSlug: string,
@@ -425,7 +396,6 @@ export class ExaminationController {
   }
 
   /** Clerk: Copy a draft to the next week (new DRAFT, all slots = PENDING) */
-  @Public()
   @Post('timetable-drafts/copy-to-next-week')
   async copyDraftToNextWeek(
     @Tenant() tenantSlug: string,
@@ -437,7 +407,6 @@ export class ExaminationController {
 
   // ─── Results & Marks ────────────────────────────────────────────────────
 
-  @Public()
   @Post('results')
   async submitResult(
     @Tenant() tenantSlug: string,
@@ -448,7 +417,6 @@ export class ExaminationController {
     return this.examinationService.submitResult(tenantSlug, userId, dto);
   }
 
-  @Public()
   @Get('results')
   async getResults(
     @Tenant() tenantSlug: string,
@@ -458,19 +426,16 @@ export class ExaminationController {
     return this.examinationService.getResults(tenantSlug, paperId, studentId);
   }
 
-  @Public()
   @Get('marks/:rollno')
   async getStudentMarks(@Tenant() tenantSlug: string, @Param('rollno') rollno: string) {
     return this.examinationService.getStudentMarks(tenantSlug, rollno);
   }
 
-  @Public()
   @Get('student/:rollno')
   async getStudentMarksByStudentId(@Tenant() tenantSlug: string, @Param('rollno') rollno: string) {
     return this.examinationService.getStudentMarks(tenantSlug, rollno);
   }
 
-  @Public()
   @Get('student-results/:rollno')
   async getStudentResults(@Tenant() tenantSlug: string, @Param('rollno') rollno: string) {
     return this.examinationService.getStudentMarks(tenantSlug, rollno);
@@ -478,7 +443,6 @@ export class ExaminationController {
 
   // ─── Question Bank ────────────────────────────────────────────────────────
 
-  @Public()
   @Post('question-bank')
   async createQuestion(
     @Tenant() tenantSlug: string,
@@ -488,7 +452,6 @@ export class ExaminationController {
     return this.examinationService.createQuestion(tenantSlug, dto, user);
   }
 
-  @Public()
   @Get('question-bank')
   async getQuestions(
     @Tenant() tenantSlug: string,
@@ -519,7 +482,6 @@ export class ExaminationController {
     });
   }
 
-  @Public()
   @Put('question-bank/:id')
   async updateQuestion(
     @Tenant() tenantSlug: string,
@@ -529,27 +491,56 @@ export class ExaminationController {
     return this.examinationService.updateQuestion(tenantSlug, id, dto);
   }
 
-  @Public()
   @Post('question-bank/resume-all')
   async resumeAllQuestions(@Tenant() tenantSlug: string) {
     return this.examinationService.resumeAllQuestions(tenantSlug);
   }
 
-  @Public()
   @Post('question-bank/:id/resume')
   async resumeQuestion(@Tenant() tenantSlug: string, @Param('id') id: string) {
     return this.examinationService.resumeQuestion(tenantSlug, id);
   }
 
-  @Public()
   @Delete('question-bank/:id')
   async deleteQuestion(@Tenant() tenantSlug: string, @Param('id') id: string) {
     return this.examinationService.deleteQuestion(tenantSlug, id);
   }
 
-  @Public()
   @Post('publish')
   async publishPaper(@Tenant() tenantSlug: string, @Body() dto: PublishPaperDto) {
     return this.examinationService.publishPaper(tenantSlug, dto);
+  }
+
+  // ─── EXCEL MARK EVALUATION (UT / MID / PREU / EXTU) ───────────────────────
+  @Get('excel-marks-preview')
+  async getExcelMarksPreview(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    return this.examinationService.getExcelMarksPreview(slug, query);
+  }
+
+  @Get('excel-marks-template')
+  async downloadExcelMarksTemplate(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @Res() res: Response,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const { buffer, filename } = await this.examinationService.generateExcelMarksTemplate(slug, query);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(buffer);
+  }
+
+  @Post('excel-marks-upload')
+  async uploadExcelMarks(
+    @Tenant() tenantSlug: string,
+    @Body() body: any,
+    @CurrentUser() user?: any,
+  ) {
+    const slug = body?.tenant || tenantSlug;
+    return this.examinationService.uploadExcelMarks(slug, body, user);
   }
 }

@@ -51,11 +51,10 @@ export const FALLBACK_SESSIONS = [
 const _srmsAgent = new https.Agent({
   keepAlive: true,
   maxSockets: 10,
-  rejectUnauthorized: false,
 });
 
 /**
- * Perform HTTPS POST to myportal.srms.ac.in ignoring expired SSL certificate
+ * Perform HTTPS POST to myportal.srms.ac.in
  */
 export async function srmsPost(urlPath: string, payload: Record<string, any> = {}): Promise<any> {
   const fullUrl = urlPath.startsWith('http') ? urlPath : `https://myportal.srms.ac.in/SRMSERP/${urlPath.replace(/^\//, '')}`;
@@ -74,7 +73,6 @@ export async function srmsPost(urlPath: string, payload: Record<string, any> = {
         'Content-Length': Buffer.byteLength(postData),
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
       },
-      rejectUnauthorized: false, // Handle expired SSL certificate on myportal.srms.ac.in
       timeout: 25000,
     };
 

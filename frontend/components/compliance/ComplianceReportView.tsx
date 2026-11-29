@@ -46,6 +46,7 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
 
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedDeptId, setExpandedDeptId] = useState<string | null>(null);
+  const [collapsedCourses, setCollapsedCourses] = useState<Record<string, boolean>>({});
   const [drilldownPillar, setDrilldownPillar] = useState<PillarKey | null>(null);
 
   const getAuthContext = useCallback((overrideSlug?: string) => {
@@ -93,7 +94,7 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
     initColleges();
   }, []);
 
-  // 2. Fetch Courses when College changes
+  // 2. Fetch active Courses when College changes
   useEffect(() => {
     if (!selectedCollege) return;
     const loadCourses = async () => {
@@ -101,13 +102,16 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
       try {
         const res = await fetch(`/api/v1/college-master/courses?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
         if (res && res.ok) {
-          const rows = extractArr(await res.json());
-          setCoursesList(rows.map((c: any) => ({
-            id: String(c.course_cd || c.code || c.id),
-            code: String(c.course_cd || c.code || c.id),
-            name: String(c.name || c.course_name || c.code),
-            raw: c,
-          })));
+          const rows = extractArr(await res.json())
+            .filter((c: any) => c && c.is_active !== false)
+            .map((c: any) => ({
+              id: String(c.course_cd || c.code || c.id),
+              code: String(c.course_cd || c.code || c.id),
+              name: String(c.name || c.course_name || c.code),
+              raw: c,
+            }))
+            .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: 'base' }));
+          setCoursesList(rows);
         }
       } catch {
         setCoursesList([]);
@@ -116,7 +120,7 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
     loadCourses();
   }, [selectedCollege, getAuthContext]);
 
-  // 3. Fetch Branches when College or Course changes
+  // 3. Fetch active Branches when College, Course, or active Courses change
   useEffect(() => {
     if (!selectedCollege) return;
     const loadBranches = async () => {
@@ -127,27 +131,41 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
         const res = await fetch(`/api/v1/college-master/branches?${qp.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
         if (res && res.ok) {
           let rows = extractArr(await res.json());
-          // Filter out non-academic admin cells (e.g. SPORTS, SECURITY) that have no course_cd/branch_cd
-          rows = rows.filter((b: any) => Boolean(b.course_cd || b.course_code || b.branch_cd));
+          // Filter out non-academic admin cells (e.g. SPORTS, SECURITY) & inactive branches/courses
+          rows = rows.filter((b: any) => b && b.is_active !== false && Boolean(b.course_cd || b.course_code || b.branch_cd));
           if (selectedCourse !== 'ALL') {
             const targetCrs = selectedCourse.trim().toLowerCase();
             rows = rows.filter((b: any) =>
               String(b.course_cd || b.course_code || '').trim().toLowerCase() === targetCrs
             );
+          } else if (coursesList.length > 0) {
+            const activeCodes = new Set(coursesList.map(c => c.code.trim().toLowerCase()));
+            rows = rows.filter((b: any) =>
+              activeCodes.has(String(b.course_cd || b.course_code || '').trim().toLowerCase())
+            );
           }
-          setBranchesList(rows.map((b: any) => ({
-            id: String(b.id || b.branch_cd || b.code),
-            code: String(b.branch_cd || b.code || b.id),
-            name: String(b.name || b.department_name || b.code),
-            raw: b,
-          })));
+          const mapped = rows
+            .map((b: any) => ({
+              id: String(b.id || b.branch_cd || b.code),
+              code: String(b.branch_cd || b.code || b.id),
+              name: String(b.name || b.department_name || b.code),
+              raw: b,
+            }))
+            .sort((a, b) => {
+              const crsA = String(a.raw?.course_cd || a.raw?.course_code || '');
+              const crsB = String(b.raw?.course_cd || b.raw?.course_code || '');
+              const crsCmp = crsA.localeCompare(crsB, undefined, { numeric: true, sensitivity: 'base' });
+              if (crsCmp !== 0) return crsCmp;
+              return a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: 'base' });
+            });
+          setBranchesList(mapped);
         }
       } catch {
         setBranchesList([]);
       }
     };
     loadBranches();
-  }, [selectedCollege, selectedCourse, getAuthContext]);
+  }, [selectedCollege, selectedCourse, coursesList, getAuthContext]);
 
   // 4. Fetch Batches when College, Course, or Branch changes
   useEffect(() => {
@@ -306,7 +324,8 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
     fetchReport();
   }, [fetchReport]);
 
-  // Filtered department rows (client-side synced with selectedCourse, selectedBranch & searchQuery)
+  // Filtered department rows (synced with active courses, selectedCourse, selectedBranch & searchQuery;
+  // strictly sorted Course -> Branch so B.TECH. (#1) branches 1..8 lead cleanly)
   const filteredDepartments: DepartmentCompliance[] = useMemo(() => {
     if (!data?.departments) return [];
     const q = searchQuery.trim().toLowerCase();
@@ -314,23 +333,109 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
     const brTarget = selectedBranch !== 'ALL' ? selectedBranch.trim().toLowerCase() : '';
     const brObj = branchesList.find(b => b.id.toLowerCase() === brTarget || b.code.toLowerCase() === brTarget);
     const brCode = brObj ? brObj.code.toLowerCase() : brTarget;
+    const activeCourseCodes = coursesList.length > 0
+      ? new Set(coursesList.map(c => c.code.trim().toLowerCase()))
+      : null;
 
-    return data.departments.filter(d => {
-      if (crsTarget && String(d.courseCd || '').trim().toLowerCase() !== crsTarget) return false;
-      if (brTarget) {
-        const dId = String(d.departmentId || '').trim().toLowerCase();
-        const dCd = String(d.departmentCode || '').trim().toLowerCase();
-        if (dId !== brTarget && dCd !== brTarget && dCd !== brCode) return false;
-      }
-      if (!q) return true;
-      return (
-        d.departmentName.toLowerCase().includes(q) ||
-        d.departmentCode.toLowerCase().includes(q) ||
-        d.courseName.toLowerCase().includes(q) ||
-        d.hodName.toLowerCase().includes(q)
+    return data.departments
+      .filter(d => {
+        const dCrs = String(d.courseCd || '').trim().toLowerCase();
+        if (activeCourseCodes && dCrs && !activeCourseCodes.has(dCrs)) return false;
+        if (crsTarget && dCrs !== crsTarget) return false;
+        if (brTarget) {
+          const dId = String(d.departmentId || '').trim().toLowerCase();
+          const dCd = String(d.departmentCode || '').trim().toLowerCase();
+          if (dId !== brTarget && dCd !== brTarget && dCd !== brCode) return false;
+        }
+        if (!q) return true;
+        return (
+          d.departmentName.toLowerCase().includes(q) ||
+          d.departmentCode.toLowerCase().includes(q) ||
+          d.courseName.toLowerCase().includes(q) ||
+          d.hodName.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const crsCmp = String(a.courseCd || '').localeCompare(String(b.courseCd || ''), undefined, { numeric: true, sensitivity: 'base' });
+        if (crsCmp !== 0) return crsCmp;
+        const brCmp = String(a.departmentCode || '').localeCompare(String(b.departmentCode || ''), undefined, { numeric: true, sensitivity: 'base' });
+        if (brCmp !== 0) return brCmp;
+        return String(a.departmentName || '').localeCompare(String(b.departmentName || ''));
+      });
+  }, [data, selectedCourse, selectedBranch, coursesList, branchesList, searchQuery]);
+
+  // Group sorted branches under their parent Course with Combined Course Summary metrics
+  const courseGroups = useMemo(() => {
+    const map = new Map<string, DepartmentCompliance[]>();
+    for (const d of filteredDepartments) {
+      const key = String(d.courseCd || d.courseName || 'OTHER').trim();
+      const arr = map.get(key) || [];
+      arr.push(d);
+      map.set(key, arr);
+    }
+
+    return Array.from(map.entries()).map(([courseKey, branches]) => {
+      const first = branches[0];
+      const count = branches.length || 1;
+      const mappedSubjects = branches.reduce((acc, b) => acc + b.copo.mappedSubjects, 0);
+      const totalSubjects = branches.reduce((acc, b) => acc + b.copo.totalSubjects, 0);
+      const copoPct = totalSubjects > 0 ? Math.round((mappedSubjects / totalSubjects) * 100) : 0;
+
+      const activeTtBranches = branches.filter(b => b.timetable.isUpToDate).length;
+      const totalDrafts = branches.reduce((acc, b) => acc + b.timetable.draftsCount, 0);
+      const totalSlots = branches.reduce((acc, b) => acc + b.timetable.activeSlotsCount, 0);
+
+      const totalQuestions = branches.reduce((acc, b) => acc + b.questionBank.totalQuestions, 0);
+      const totalPapers = branches.reduce((acc, b) => acc + b.questionPapers.totalPapers, 0);
+
+      const sumApproved = branches.reduce((acc, b) => acc + b.approvals.approvedQPs + b.approvals.approvedTimetables, 0);
+      const sumToApprove = branches.reduce((acc, b) => acc + b.approvals.totalQPs + b.approvals.totalTimetables, 0);
+      const approvalRate = sumToApprove > 0 ? Math.min(100, Math.round((sumApproved / sumToApprove) * 100)) : 0;
+
+      const totalMaterials = branches.reduce((acc, b) => acc + b.lessons.totalMaterials, 0);
+
+      const portVerified = branches.reduce(
+        (acc, b) => acc + b.portfolio.verifiedSeminars + b.portfolio.verifiedTutorials + b.portfolio.verifiedMiniProjects,
+        0,
       );
+      const portTotal = branches.reduce(
+        (acc, b) => acc + b.portfolio.seminarsCount + b.portfolio.tutorialsCount + b.portfolio.miniProjectsCount,
+        0,
+      );
+      const portfolioScore = portTotal > 0 ? Math.min(100, Math.round((portVerified / portTotal) * 100) || 50) : 0;
+
+      const attPresent = branches.reduce((acc, b) => acc + b.attendance.presentRecords, 0);
+      const attTotal = branches.reduce((acc, b) => acc + b.attendance.totalRecords, 0);
+      const attendanceRate = attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : 0;
+
+      const overallScore = Math.round(branches.reduce((acc, b) => acc + b.overallScore, 0) / count);
+      const overallGrade: 'A+' | 'A' | 'B' | 'C' | 'D' =
+        overallScore >= 90 ? 'A+' : overallScore >= 80 ? 'A' : overallScore >= 65 ? 'B' : overallScore >= 50 ? 'C' : 'D';
+
+      return {
+        courseKey,
+        courseCd: first.courseCd,
+        courseName: first.courseName,
+        branches,
+        combined: {
+          mappedSubjects,
+          totalSubjects,
+          copoPct,
+          activeTtBranches,
+          totalDrafts,
+          totalSlots,
+          totalQuestions,
+          totalPapers,
+          approvalRate,
+          totalMaterials,
+          portfolioScore,
+          attendanceRate,
+          overallScore,
+          overallGrade,
+        },
+      };
     });
-  }, [data, selectedCourse, selectedBranch, branchesList, searchQuery]);
+  }, [filteredDepartments]);
 
   // Dynamically recompute Pie Chart & Right-Side 9 Pillars from filteredDepartments!
   const dynamicStats = useMemo(() => {
@@ -582,7 +687,9 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                 >
                   <option value="ALL">All Branches ({branchesList.length})</option>
                   {branchesList.map(b => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
+                    <option key={b.id} value={b.id}>
+                      {selectedCourse === 'ALL' && b.raw?.course_name ? `${b.raw.course_name} · ` : ''}{b.name} [{b.code}]
+                    </option>
                   ))}
                 </select>
               </div>
@@ -821,26 +928,48 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                 </div>
               </div>
 
-              {/* Department & Course Comprehensive Compliance Table */}
+              {/* Department & Course Comprehensive Compliance Table (Categorized by Course -> Branch) */}
               <div className="bg-white dark:bg-slate-900 rounded-[22px] border border-slate-200 dark:border-slate-800 shadow-soft p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
                   <div>
                     <h3 className="text-base font-black text-[#1B1E28] dark:text-white">
-                      Department, Course &amp; Branch Compliance Matrix
+                      Course-Wise &amp; Branch Compliance Matrix
                     </h3>
                     <p className="text-xs text-[#4E5969] dark:text-slate-400">
-                      Showing {filteredDepartments.length} department branch{filteredDepartments.length === 1 ? '' : 'es'}. Click any row to view subject-level CO-PO mapping checklist.
+                      Showing {courseGroups.length} active course{courseGroups.length === 1 ? '' : 's'} ({filteredDepartments.length} branch{filteredDepartments.length === 1 ? '' : 'es'}). Grouped by Course → Branch; click any course header to toggle branches or any branch row to inspect subjects.
                     </p>
                   </div>
+                  {courseGroups.length > 0 && (
+                    <div className="flex items-center gap-1.5 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => setCollapsedCourses({})}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${Object.values(collapsedCourses).every(v => !v) ? 'bg-[#5B4BFF] text-white border-[#5B4BFF] shadow-sm' : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#5B4BFF]'}`}
+                      >
+                        List Wise (Course → Branches)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const g of courseGroups) next[g.courseKey] = true;
+                          setCollapsedCourses(next);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${courseGroups.length > 0 && courseGroups.every(g => collapsedCourses[g.courseKey]) ? 'bg-[#2D2575] text-white border-[#2D2575] shadow-sm' : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#2D2575]'}`}
+                      >
+                        Combined Course View
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-extrabold border-b border-slate-200 dark:border-slate-800">
+                      <tr className="bg-[#2D2575] text-white font-extrabold border-b border-indigo-900/40">
                         <th className="py-3 px-3">#</th>
-                        <th className="py-3 px-3">Department &amp; HOD</th>
                         <th className="py-3 px-3">Course</th>
+                        <th className="py-3 px-3">Department &amp; Branch</th>
                         <th className="py-3 px-3">1. CO-PO Matrix</th>
                         <th className="py-3 px-3">2. Timetable</th>
                         <th className="py-3 px-3">3. Question Bank</th>
@@ -853,87 +982,171 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredDepartments.length === 0 ? (
+                      {courseGroups.length === 0 ? (
                         <tr>
                           <td colSpan={12} className="py-8 text-center text-slate-400 font-bold">
-                            No departments found matching the selected filters.
+                            No active courses or departments found matching the selected filters.
                           </td>
                         </tr>
                       ) : (
-                        filteredDepartments.map((dept, idx) => {
-                          const isExpanded = expandedDeptId === dept.departmentId;
+                        courseGroups.map((grp, gIdx) => {
+                          const isCourseCollapsed = Boolean(collapsedCourses[grp.courseKey]);
+                          const c = grp.combined;
                           return (
-                            <React.Fragment key={dept.departmentId || idx}>
+                            <React.Fragment key={grp.courseKey}>
+                              {/* Course Category Combined Summary Header Row */}
                               <tr
-                                onClick={() => setExpandedDeptId(isExpanded ? null : dept.departmentId)}
-                                className={`cursor-pointer transition-colors ${isExpanded ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+                                onClick={() =>
+                                  setCollapsedCourses(prev => ({
+                                    ...prev,
+                                    [grp.courseKey]: !prev[grp.courseKey],
+                                  }))
+                                }
+                                className="cursor-pointer bg-indigo-50/70 dark:bg-indigo-950/35 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/55 border-t-2 border-indigo-200/80 dark:border-indigo-900/60 transition-colors"
                               >
-                                <td className="py-3 px-3 font-bold text-slate-400">
-                                  {idx + 1}
+                                <td className="py-3 px-3 font-black text-[#2D2575] dark:text-indigo-300">
+                                  <span className="inline-flex items-center gap-1">
+                                    <span>{isCourseCollapsed ? '▸' : '▾'}</span>
+                                    <span>{gIdx + 1}</span>
+                                  </span>
                                 </td>
                                 <td className="py-3 px-3">
-                                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-                                    <span>{dept.departmentName}</span>
-                                    <span className="text-[10px] text-indigo-500 font-mono">[{dept.departmentCode}]</span>
+                                  <div className="font-black text-[#2D2575] dark:text-indigo-200 text-xs flex items-center gap-1.5">
+                                    <span>{grp.courseName}</span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800 text-[#5B4BFF] font-mono border border-indigo-200 dark:border-indigo-800">
+                                      #{grp.courseCd}
+                                    </span>
                                   </div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    HOD: <span className="font-bold text-slate-700 dark:text-slate-300">{dept.hodName}</span>
+                                </td>
+                                <td className="py-3 px-3">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-extrabold text-[#1B1E28] dark:text-white">
+                                      Combined Course Summary
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#5B4BFF] text-white">
+                                      {grp.branches.length} {grp.branches.length === 1 ? 'Branch' : 'Branches'}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                    {isCourseCollapsed ? 'Click to list branch-wise data' : 'Showing branch-wise breakdown below'}
                                   </div>
                                 </td>
-                                <td className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                                  <div>{dept.courseName}</div>
-                                  <div className="text-[10px] text-slate-400 font-mono">#{dept.courseCd}</div>
-                                </td>
                                 <td className="py-3 px-3">
-                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.copo.percentage >= 80 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : dept.copo.percentage >= 40 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'}`}>
-                                    <span>{dept.copo.mappedSubjects}/{dept.copo.totalSubjects}</span>
-                                    <span>({dept.copo.percentage}%)</span>
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${c.copoPct >= 80 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : c.copoPct >= 40 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'}`}>
+                                    <span>{c.mappedSubjects}/{c.totalSubjects}</span>
+                                    <span>({c.copoPct}%)</span>
                                   </span>
                                 </td>
                                 <td className="py-3 px-3">
-                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.timetable.isUpToDate ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
-                                    <span>{dept.timetable.isUpToDate ? '✓ Active Slots' : `${dept.timetable.draftsCount} Draft`}</span>
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${c.activeTtBranches > 0 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
+                                    <span>{c.activeTtBranches}/{grp.branches.length} Active</span>
                                   </span>
                                 </td>
-                                <td className="py-3 px-3 font-bold text-slate-800 dark:text-slate-200">
-                                  <span>{dept.questionBank.totalQuestions} Qs</span>
+                                <td className="py-3 px-3 font-black text-slate-900 dark:text-white">
+                                  {c.totalQuestions} Qs
+                                </td>
+                                <td className="py-3 px-3 font-black text-slate-900 dark:text-white">
+                                  {c.totalPapers} Papers
                                 </td>
                                 <td className="py-3 px-3">
-                                  <span className="font-bold text-slate-700 dark:text-slate-300">
-                                    {dept.questionPapers.totalPapers} Papers
+                                  <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${c.approvalRate >= 70 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
+                                    {c.approvalRate}%
                                   </span>
                                 </td>
-                                <td className="py-3 px-3">
-                                  <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.approvals.approvalRate >= 70 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
-                                    {dept.approvals.approvalRate}%
-                                  </span>
+                                <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">
+                                  {c.totalMaterials} Files
                                 </td>
-                                <td className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                                  {dept.lessons.totalMaterials} Files
+                                <td className="py-3 px-3 font-bold text-slate-900 dark:text-white">
+                                  {c.portfolioScore}%
                                 </td>
-                                <td className="py-3 px-3 font-semibold text-slate-800 dark:text-slate-200">
-                                  {dept.portfolio.overallScore}%
-                                </td>
-                                <td className="py-3 px-3 font-extrabold text-cyan-600 dark:text-cyan-400">
-                                  {dept.attendance.attendanceRate}%
+                                <td className="py-3 px-3 font-black text-cyan-700 dark:text-cyan-400">
+                                  {c.attendanceRate}%
                                 </td>
                                 <td className="py-3 px-3 text-right">
-                                  <span className={`inline-block px-2.5 py-1 rounded-xl text-xs font-black shadow-sm ${dept.overallScore >= 80 ? 'bg-[#00C48C] text-white' : dept.overallScore >= 60 ? 'bg-[#FFB020] text-white' : 'bg-[#F04438] text-white'}`}>
-                                    {dept.overallScore}% ({dept.overallGrade})
+                                  <span className={`inline-block px-2.5 py-1 rounded-xl text-xs font-black shadow-sm ${c.overallScore >= 80 ? 'bg-[#00C48C] text-white' : c.overallScore >= 60 ? 'bg-[#FFB020] text-white' : 'bg-[#F04438] text-white'}`}>
+                                    {c.overallScore}% ({c.overallGrade})
                                   </span>
                                 </td>
                               </tr>
 
-                              {/* Accordion Row Details: Subject-wise checklist */}
-                              {isExpanded && (
-                                <tr className="bg-slate-50/80 dark:bg-slate-800/60">
-                                  <td colSpan={12} className="p-4 sm:p-5">
-                                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-                                        <h4 className="text-xs font-black text-[#5B4BFF] uppercase tracking-wider flex items-center gap-1.5">
-                                          <span>🎯</span>
-                                          <span>Subject-wise CO-PO Matrix Mapping Checklist for {dept.departmentName}</span>
-                                        </h4>
+                              {/* Listed Branch Rows under this Course Category */}
+                              {!isCourseCollapsed && grp.branches.map((dept, bIdx) => {
+                                const isExpanded = expandedDeptId === dept.departmentId;
+                                return (
+                                  <React.Fragment key={dept.departmentId || `${grp.courseKey}-${bIdx}`}>
+                                    <tr
+                                      onClick={() => setExpandedDeptId(isExpanded ? null : dept.departmentId)}
+                                      className={`cursor-pointer transition-colors ${isExpanded ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+                                    >
+                                      <td className="py-2.5 px-3 font-bold text-slate-400 pl-5">
+                                        {gIdx + 1}.{bIdx + 1}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 font-semibold">
+                                        <div className="flex items-center gap-1">
+                                          <span className="text-slate-300 dark:text-slate-600">↳</span>
+                                          <span>{dept.courseName}</span>
+                                          <span className="text-[10px] font-mono text-slate-400">#{dept.courseCd}</span>
+                                        </div>
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                          <span>{dept.departmentName}</span>
+                                          <span className="text-[10px] text-indigo-500 font-mono">[{dept.departmentCode}]</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                          HOD: <span className="font-bold text-slate-700 dark:text-slate-300">{dept.hodName}</span>
+                                        </div>
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.copo.percentage >= 80 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : dept.copo.percentage >= 40 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'}`}>
+                                          <span>{dept.copo.mappedSubjects}/{dept.copo.totalSubjects}</span>
+                                          <span>({dept.copo.percentage}%)</span>
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.timetable.isUpToDate ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
+                                          <span>{dept.timetable.isUpToDate ? '✓ Active Slots' : `${dept.timetable.draftsCount} Draft`}</span>
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 font-bold text-slate-800 dark:text-slate-200">
+                                        <span>{dept.questionBank.totalQuestions} Qs</span>
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <span className="font-bold text-slate-700 dark:text-slate-300">
+                                          {dept.questionPapers.totalPapers} Papers
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${dept.approvals.approvalRate >= 70 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}`}>
+                                          {dept.approvals.approvalRate}%
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                                        {dept.lessons.totalMaterials} Files
+                                      </td>
+                                      <td className="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-200">
+                                        {dept.portfolio.overallScore}%
+                                      </td>
+                                      <td className="py-2.5 px-3 font-extrabold text-cyan-600 dark:text-cyan-400">
+                                        {dept.attendance.attendanceRate}%
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right">
+                                        <span className={`inline-block px-2.5 py-1 rounded-xl text-xs font-black shadow-sm ${dept.overallScore >= 80 ? 'bg-[#00C48C] text-white' : dept.overallScore >= 60 ? 'bg-[#FFB020] text-white' : 'bg-[#F04438] text-white'}`}>
+                                          {dept.overallScore}% ({dept.overallGrade})
+                                        </span>
+                                      </td>
+                                    </tr>
+
+                                    {/* Accordion Row Details: Subject-wise checklist */}
+                                    {isExpanded && (
+                                      <tr className="bg-slate-50/80 dark:bg-slate-800/60">
+                                        <td colSpan={12} className="p-4 sm:p-5">
+                                          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+                                            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                                              <h4 className="text-xs font-black text-[#5B4BFF] uppercase tracking-wider flex items-center gap-1.5">
+                                                <span>🎯</span>
+                                                <span>Subject-wise CO-PO Matrix Mapping Checklist for {dept.courseName} — {dept.departmentName}</span>
+                                              </h4>
                                         <span className="text-[11px] font-bold text-slate-500">
                                           {dept.copo.mappedSubjects} of {dept.copo.totalSubjects} subjects fully mapped
                                         </span>
@@ -944,9 +1157,9 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                                         {dept.copo.subjectList.length === 0 ? (
                                           <p className="text-xs text-slate-400">No subjects currently active under this department.</p>
                                         ) : (
-                                          dept.copo.subjectList.map(s => (
+                                          dept.copo.subjectList.map((s, sIdx) => (
                                             <div
-                                              key={s.code}
+                                              key={`${s.code}-${sIdx}`}
                                               className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${s.isMapped ? 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-rose-200 dark:border-rose-800/80 bg-rose-50/40 dark:bg-rose-950/20'}`}
                                             >
                                               <div className="min-w-0">
@@ -954,7 +1167,7 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                                                   [{s.code}] {s.name}
                                                 </p>
                                                 <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                                                  Course: {dept.courseCd}
+                                                  Course: {dept.courseCd} · Branch: {dept.departmentCode}
                                                 </p>
                                               </div>
                                               <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${s.isMapped ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>
@@ -992,7 +1205,10 @@ export default function ComplianceReportView({ role = 'admin' }: ComplianceRepor
                                     </div>
                                   </td>
                                 </tr>
-                              )}
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
                             </React.Fragment>
                           );
                         })

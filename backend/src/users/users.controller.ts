@@ -25,7 +25,6 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   // ─── Students ────────────────────────────────────────────────
-  @Public()
   @Get('academic-filters')
   @ApiOperation({ summary: 'Get Course, Branch, and Batch filter options for student directory' })
   getAcademicFilters(
@@ -36,7 +35,6 @@ export class UsersController {
     return this.usersService.getAcademicFilters(slug);
   }
 
-  @Public()
   @Get('students')
   @ApiOperation({ summary: 'List students with filtering and pagination' })
   @ApiQuery({ name: 'search', required: false })
@@ -56,7 +54,6 @@ export class UsersController {
     });
   }
 
-  @Public()
   @Get('students/:id')
   @ApiOperation({ summary: 'Get a student by ID' })
   getStudentById(
@@ -109,7 +106,6 @@ export class UsersController {
   }
 
   // ─── Faculty / HOD / Clerk ────────────────────────────────────
-  @Public()
   @Get('faculty')
   @ApiOperation({ summary: 'List all faculty/staff members' })
   @ApiQuery({ name: 'search', required: false })
@@ -131,7 +127,6 @@ export class UsersController {
     });
   }
 
-  @Public()
   @Get('faculty/:id')
   @ApiOperation({ summary: 'Get faculty member by ID' })
   getFacultyById(
@@ -141,7 +136,6 @@ export class UsersController {
     return this.usersService.getFacultyById(tenantSlug, id);
   }
 
-  @Public()
   @Post('faculty')
   @ApiOperation({ summary: 'Create faculty, HOD, or clerk account' })
   createFaculty(
@@ -151,7 +145,6 @@ export class UsersController {
     return this.usersService.createFaculty(tenantSlug, dto);
   }
 
-  @Public()
   @Post('faculty/bulk')
   @ApiOperation({ summary: 'Bulk-create or update faculty/staff accounts from array' })
   bulkCreateFaculty(
@@ -161,7 +154,6 @@ export class UsersController {
     return this.usersService.bulkCreateFaculty(tenantSlug, dto);
   }
 
-  @Public()
   @Put('faculty/:id')
   @ApiOperation({ summary: 'Update faculty profile (PUT)' })
   updateFaculty(
@@ -172,7 +164,6 @@ export class UsersController {
     return this.usersService.updateFaculty(tenantSlug, id, dto);
   }
 
-  @Public()
   @Patch('faculty/:id')
   @ApiOperation({ summary: 'Update faculty profile (PATCH)' })
   patchFaculty(
@@ -183,7 +174,6 @@ export class UsersController {
     return this.usersService.updateFaculty(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('faculty/:id')
   @ApiOperation({ summary: 'Delete faculty profile' })
   deleteFaculty(
@@ -193,7 +183,6 @@ export class UsersController {
     return this.usersService.deleteFaculty(tenantSlug, id);
   }
 
-  @Public()
   @Post('staff/:id/grant-admin')
   @ApiOperation({ summary: 'Grant College Admin rights to any staff member' })
   grantStaffAdminPost(
@@ -204,7 +193,6 @@ export class UsersController {
     return this.usersService.grantAdminRights(tenantSlug, id, body?.adminRole || body?.role || 'COLLEGE_ADMIN');
   }
 
-  @Public()
   @Patch('staff/:id/grant-admin')
   @ApiOperation({ summary: 'Grant College Admin rights to any staff member' })
   grantStaffAdminPatch(
@@ -215,7 +203,6 @@ export class UsersController {
     return this.usersService.grantAdminRights(tenantSlug, id, body?.adminRole || body?.role || 'COLLEGE_ADMIN');
   }
 
-  @Public()
   @Post('staff/:id/revoke-admin')
   @ApiOperation({ summary: 'Revoke Admin rights and revert staff to default Faculty role' })
   revokeStaffAdminPost(
@@ -225,7 +212,6 @@ export class UsersController {
     return this.usersService.revokeAdminRights(tenantSlug, id);
   }
 
-  @Public()
   @Patch('staff/:id/revoke-admin')
   @ApiOperation({ summary: 'Revoke Admin rights and revert staff to default Faculty role' })
   revokeStaffAdminPatch(
@@ -235,7 +221,6 @@ export class UsersController {
     return this.usersService.revokeAdminRights(tenantSlug, id);
   }
 
-  @Public()
   @Post('staff/:id/update-roles')
   @ApiOperation({ summary: 'Update cascading multi-role assignments for a staff member' })
   updateStaffRolesPost(
@@ -246,7 +231,6 @@ export class UsersController {
     return this.usersService.updateStaffRoles(tenantSlug, id, body?.roles || []);
   }
 
-  @Public()
   @Patch('staff/:id/update-roles')
   @ApiOperation({ summary: 'Update cascading multi-role assignments for a staff member' })
   updateStaffRolesPatch(

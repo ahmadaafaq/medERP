@@ -2220,9 +2220,9 @@ export default function StudentMasterPage() {
   const paginatedStudents = filteredStudents.slice(startIndex, startIndex + ITEMS_PER_PAGE);
 
   return (
-    <div className="flex min-h-screen bg-slate-100 dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 font-sans transition-colors duration-200 overflow-x-hidden">
+    <div className="flex min-h-screen bg-slate-100 dark:bg-[#0F172A] text-slate-800 dark:text-slate-100 font-sans transition-colors duration-200 overflow-x-clip">
       <Sidebar role="admin" />
-      <main className="flex-1 min-w-0 max-w-full overflow-y-auto overflow-x-hidden pb-10">
+      <main className="flex-1 min-w-0 max-w-full overflow-x-hidden pb-10">
         <Header title="Student Directory & Enrolled Records" />
 
         {/* Alert Toast Notification */}
@@ -2952,46 +2952,69 @@ export default function StudentMasterPage() {
             </div>
 
             {/* Pagination Controls Footer */}
-            {totalItems > 0 && (
-              <div className="p-4 border-t border-[var(--color-border)] bg-[var(--color-bg-sunken)] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold text-[var(--color-ink-700)]">
-                <div>
-                  Showing {startIndex + 1}–{Math.min(startIndex + ITEMS_PER_PAGE, totalItems)} of {totalItems} records
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={currentPage === 1}
-                    onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-                    className="px-3 py-1.5 rounded bg-[var(--color-bg-surface)] hover:bg-[var(--color-primary-100)] text-[var(--color-primary-700)] border border-[var(--color-border)] disabled:opacity-50 disabled:hover:bg-[var(--color-bg-surface)] transition-all font-bold"
-                  >
-                    ← Previous
-                  </button>
-                  <div className="flex items-center gap-1">
-                    {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pg) => (
-                      <button
-                        key={pg}
-                        type="button"
-                        onClick={() => setCurrentPage(pg)}
-                        className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${currentPage === pg
-                          ? 'bg-[var(--color-accent-brass)] text-white font-bold'
-                          : 'hover:bg-[var(--color-primary-100)] text-[var(--color-ink-700)] hover:text-[var(--color-primary-700)]'
-                          }`}
-                      >
-                        {pg}
-                      </button>
-                    ))}
+            {totalItems > 0 && (() => {
+              const pages: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [];
+              if (totalPages <= 7) {
+                for (let i = 1; i <= totalPages; i++) pages.push(i);
+              } else {
+                pages.push(1);
+                if (currentPage > 3) pages.push('ellipsis-left');
+                const start = Math.max(2, currentPage - 1);
+                const end = Math.min(totalPages - 1, currentPage + 1);
+                for (let i = start; i <= end; i++) pages.push(i);
+                if (currentPage < totalPages - 2) pages.push('ellipsis-right');
+                pages.push(totalPages);
+              }
+
+              return (
+                <div className="px-4 py-3.5 border-t border-[var(--color-border)] bg-[var(--color-bg-sunken)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-semibold text-[var(--color-ink-700)]">
+                  <div className="whitespace-nowrap">
+                    Showing <span className="font-black text-[#1B1E28] dark:text-white">{startIndex + 1}–{Math.min(startIndex + ITEMS_PER_PAGE, totalItems)}</span> of <span className="font-black text-[#1B1E28] dark:text-white">{totalItems}</span> records
+                    <span className="ml-2 text-[11px] text-slate-400">(Page {currentPage} of {totalPages})</span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={currentPage === totalPages}
-                    onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-                    className="px-3 py-1.5 rounded bg-[var(--color-bg-surface)] hover:bg-[var(--color-primary-100)] text-[var(--color-primary-700)] border border-[var(--color-border)] disabled:opacity-50 disabled:hover:bg-[var(--color-bg-surface)] transition-all font-bold"
-                  >
-                    Next →
-                  </button>
+                  <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                    <button
+                      type="button"
+                      disabled={currentPage === 1}
+                      onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                      className="px-3 py-1.5 rounded-lg bg-[var(--color-bg-surface)] hover:bg-[#5B4BFF] hover:text-white text-[var(--color-primary-700)] border border-[var(--color-border)] disabled:opacity-40 disabled:hover:bg-[var(--color-bg-surface)] disabled:hover:text-[var(--color-primary-700)] transition-all font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      ← Previous
+                    </button>
+                    <div className="flex items-center gap-1">
+                      {pages.map((item) =>
+                        typeof item === 'string' ? (
+                          <span key={item} className="w-7 h-7 flex items-center justify-center text-slate-400 font-bold select-none">
+                            …
+                          </span>
+                        ) : (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => setCurrentPage(item)}
+                            className={`min-w-[28px] h-7 px-2 rounded-lg flex items-center justify-center text-xs transition-all cursor-pointer ${
+                              currentPage === item
+                                ? 'bg-[#5B4BFF] text-white font-black shadow-sm shadow-[#5B4BFF]/30'
+                                : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold'
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ),
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={currentPage === totalPages}
+                      onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+                      className="px-3 py-1.5 rounded-lg bg-[var(--color-bg-surface)] hover:bg-[#5B4BFF] hover:text-white text-[var(--color-primary-700)] border border-[var(--color-border)] disabled:opacity-40 disabled:hover:bg-[var(--color-bg-surface)] disabled:hover:text-[var(--color-primary-700)] transition-all font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Next →
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
       </main>

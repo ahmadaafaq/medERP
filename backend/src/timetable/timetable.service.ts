@@ -14,111 +14,129 @@ export class TimetableService implements OnModuleInit {
   ) { }
 
   async onModuleInit() {
-    try {
-      const schemasRes = await this.dataSource.query(`
-        SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'tenant_%'
-      `);
-      if (Array.isArray(schemasRes)) {
-        for (const row of schemasRes) {
-          const schemaName = row.schema_name;
-          try {
-            // 1. Ensure timetable_slots table exists before attempting ALTER TABLE
-            await this.dataSource.query(`
-              CREATE TABLE IF NOT EXISTS "${schemaName}".timetable_slots (
-                id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-                faculty_id      UUID,
-                subject_id      UUID,
-                department_id   UUID,
-                batch_id        UUID,
-                day_of_week     INT          NOT NULL DEFAULT 1,
-                start_time      TIME         NOT NULL DEFAULT '09:00:00',
-                end_time        TIME         NOT NULL DEFAULT '10:00:00',
-                room            VARCHAR(50),
-                slot_type       VARCHAR(50),
-                effective_from  DATE,
-                effective_until DATE,
-                group_name      VARCHAR(100),
-                topic           VARCHAR(255),
-                competency_codes VARCHAR(255),
-                unit_name       VARCHAR(255),
-                unit_id         VARCHAR(100),
-                sub_topics      VARCHAR(500),
-                colg_cd         VARCHAR(50),
-                course_cd       VARCHAR(50),
-                branch_cd       VARCHAR(50),
-                batch_cd        VARCHAR(50),
-                semester        VARCHAR(50),
-                section         VARCHAR(50),
-                description     TEXT,
-                status          VARCHAR(50)  DEFAULT 'APPROVED',
-                draft_id        UUID
-              );
-            `);
+    setImmediate(async () => {
+      try {
+        const schemasRes = await this.dataSource.query(`
+          SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'tenant_%'
+        `);
+        if (Array.isArray(schemasRes)) {
+          const existingCols = await this.dataSource.query(
+            `SELECT table_schema, column_name
+             FROM information_schema.columns
+             WHERE table_schema LIKE 'tenant_%' AND table_name = 'timetable_slots'
+               AND column_name IN ('effective_from', 'draft_id')`,
+          ).catch(() => []);
+          const readySchemas = new Set<string>();
+          const colCounts = new Map<string, number>();
+          for (const c of existingCols) {
+            colCounts.set(c.table_schema, (colCounts.get(c.table_schema) || 0) + 1);
+          }
+          for (const [sc, cnt] of colCounts.entries()) {
+            if (cnt >= 2) readySchemas.add(sc);
+          }
 
-            // 2. Ensure all columns exist in case it was created with an older schema
-            await this.dataSource.query(`
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS effective_from DATE;
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS effective_until DATE;
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS group_name VARCHAR(100);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS topic VARCHAR(255);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS competency_codes VARCHAR(255);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS unit_name VARCHAR(255);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS unit_id VARCHAR(100);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS sub_topics VARCHAR(500);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS section VARCHAR(50);
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS description TEXT;
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'APPROVED';
-              ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS draft_id UUID;
-            `);
-
-            // 3. Auto-link timetable slots that have null subject_id to their respective subjects if table exists
+          for (const row of schemasRes) {
+            const schemaName = row.schema_name;
             try {
-              const hasSubjects = await this.dataSource.query(
-                `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'subjects'`,
-                [schemaName],
-              );
-              if (hasSubjects.length > 0) {
+              if (!readySchemas.has(schemaName)) {
+                // 1. Ensure timetable_slots table exists before attempting ALTER TABLE
                 await this.dataSource.query(`
-                  UPDATE "${schemaName}".timetable_slots ts
-                  SET subject_id = s.id
-                  FROM "${schemaName}".subjects s
-                  WHERE ts.subject_id IS NULL
-                    AND (
-                      s.id::text = ts.topic
-                      OR s.code = ts.topic
-                      OR LOWER(s.name) = LOWER(ts.topic)
-                      OR (ts.description ILIKE '%' || s.name || '%')
-                      OR (s.name ILIKE '%' || ts.topic || '%')
-                      OR (LOWER(ts.topic) = 'coa' AND (s.name ILIKE '%Computer Organization%' OR s.code ILIKE '%302%'))
-                      OR (LOWER(ts.topic) LIKE '%tc%' AND s.name ILIKE '%Technical Communication%')
-                      OR (LOWER(ts.topic) LIKE '%web technology lab%' AND s.name ILIKE '%Web Technology Lab%')
-                      OR (LOWER(ts.topic) LIKE '%web technology%' AND s.name ILIKE '%Web Technology%')
-                      OR (LOWER(ts.topic) LIKE '%business communication%' AND s.name ILIKE '%Business Communication%')
-                      OR (LOWER(ts.topic) LIKE '%object oriented programming%' AND s.name ILIKE '%Object Oriented Programming in C++%')
-                      OR (LOWER(ts.topic) LIKE '%front end development%' AND s.name ILIKE '%Front End Development%')
-                      OR (LOWER(ts.topic) = 'wt' AND s.name ILIKE '%Web Technology%')
-                      OR (LOWER(ts.topic) = 'dbms' AND s.name ILIKE '%Database Management%')
-                      OR (LOWER(ts.topic) = 'os' AND s.name ILIKE '%Operating System%')
-                    )
+                  CREATE TABLE IF NOT EXISTS "${schemaName}".timetable_slots (
+                    id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+                    faculty_id      UUID,
+                    subject_id      UUID,
+                    department_id   UUID,
+                    batch_id        UUID,
+                    day_of_week     INT          NOT NULL DEFAULT 1,
+                    start_time      TIME         NOT NULL DEFAULT '09:00:00',
+                    end_time        TIME         NOT NULL DEFAULT '10:00:00',
+                    room            VARCHAR(50),
+                    slot_type       VARCHAR(50),
+                    effective_from  DATE,
+                    effective_until DATE,
+                    group_name      VARCHAR(100),
+                    topic           VARCHAR(255),
+                    competency_codes VARCHAR(255),
+                    unit_name       VARCHAR(255),
+                    unit_id         VARCHAR(100),
+                    sub_topics      VARCHAR(500),
+                    colg_cd         VARCHAR(50),
+                    course_cd       VARCHAR(50),
+                    branch_cd       VARCHAR(50),
+                    batch_cd        VARCHAR(50),
+                    semester        VARCHAR(50),
+                    section         VARCHAR(50),
+                    description     TEXT,
+                    status          VARCHAR(50)  DEFAULT 'APPROVED',
+                    draft_id        UUID
+                  );
+                `);
+
+                // 2. Ensure all columns exist in case it was created with an older schema
+                await this.dataSource.query(`
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS effective_from DATE;
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS effective_until DATE;
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS group_name VARCHAR(100);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS topic VARCHAR(255);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS competency_codes VARCHAR(255);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS unit_name VARCHAR(255);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS unit_id VARCHAR(100);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS sub_topics VARCHAR(500);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS section VARCHAR(50);
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS description TEXT;
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'APPROVED';
+                  ALTER TABLE "${schemaName}".timetable_slots ADD COLUMN IF NOT EXISTS draft_id UUID;
                 `);
               }
-            } catch {
-              // Ignore subject link errors
+
+              // 3. Auto-link timetable slots only when orphan subject_id rows actually exist
+              try {
+                const unlinked = await this.dataSource.query(
+                  `SELECT 1 FROM "${schemaName}".timetable_slots WHERE subject_id IS NULL AND topic IS NOT NULL LIMIT 1`,
+                ).catch(() => []);
+                if (unlinked.length > 0) {
+                  await this.dataSource.query(`
+                    UPDATE "${schemaName}".timetable_slots ts
+                    SET subject_id = s.id
+                    FROM "${schemaName}".subjects s
+                    WHERE ts.subject_id IS NULL
+                      AND (
+                        s.id::text = ts.topic
+                        OR s.code = ts.topic
+                        OR LOWER(s.name) = LOWER(ts.topic)
+                        OR (ts.description ILIKE '%' || s.name || '%')
+                        OR (s.name ILIKE '%' || ts.topic || '%')
+                        OR (LOWER(ts.topic) = 'coa' AND (s.name ILIKE '%Computer Organization%' OR s.code ILIKE '%302%'))
+                        OR (LOWER(ts.topic) LIKE '%tc%' AND s.name ILIKE '%Technical Communication%')
+                        OR (LOWER(ts.topic) LIKE '%web technology lab%' AND s.name ILIKE '%Web Technology Lab%')
+                        OR (LOWER(ts.topic) LIKE '%web technology%' AND s.name ILIKE '%Web Technology%')
+                        OR (LOWER(ts.topic) LIKE '%business communication%' AND s.name ILIKE '%Business Communication%')
+                        OR (LOWER(ts.topic) LIKE '%object oriented programming%' AND s.name ILIKE '%Object Oriented Programming in C++%')
+                        OR (LOWER(ts.topic) LIKE '%front end development%' AND s.name ILIKE '%Front End Development%')
+                        OR (LOWER(ts.topic) = 'wt' AND s.name ILIKE '%Web Technology%')
+                        OR (LOWER(ts.topic) = 'dbms' AND s.name ILIKE '%Database Management%')
+                        OR (LOWER(ts.topic) = 'os' AND s.name ILIKE '%Operating System%')
+                      )
+                  `);
+                }
+              } catch {
+                // Ignore subject link errors
+              }
+            } catch (schemaErr: any) {
+              this.logger.warn(`Could not auto-migrate timetable_slots in schema ${schemaName}: ${schemaErr?.message}`);
             }
-          } catch (schemaErr: any) {
-            this.logger.warn(`Could not auto-migrate timetable_slots in schema ${schemaName}: ${schemaErr?.message}`);
           }
+          this.logger.log('Auto-migrated timetable_slots columns and linked subjects across all tenant schemas.');
         }
-        this.logger.log('Auto-migrated timetable_slots columns and linked subjects across all tenant schemas.');
+      } catch (err) {
+        this.logger.error('Error auto-migrating timetable_slots columns:', err);
       }
-    } catch (err) {
-      this.logger.error('Error auto-migrating timetable_slots columns:', err);
-    }
+    });
   }
 
   async listSlots(

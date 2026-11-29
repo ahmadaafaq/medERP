@@ -301,7 +301,7 @@ export class AnalyticsService {
     ).catch(() => []);
     const college = tenantInfo[0] || { code: '1', name: slug.toUpperCase(), slug };
 
-    // 2. Fetch all academic departments and courses (exclude non-academic admin cells like SPORTS/SECURITY)
+    // 2. Fetch active academic departments under active courses only (exclude inactive courses & non-academic admin cells)
     let deptQuery = `
       SELECT d.id as department_id, d.code as department_code, d.name as department_name,
              COALESCE(d.branch_cd, d.code) as branch_cd,
@@ -311,9 +311,28 @@ export class AnalyticsService {
       FROM "${schema}".departments d
       LEFT JOIN "${schema}".courses c ON (c.course_cd = d.course_cd OR c.code = d.course_cd OR c.id::text = d.course_cd)
       LEFT JOIN "${schema}".users u ON u.id::text = d.hod_user_id::text
-      WHERE d.is_active = true AND (d.course_cd IS NOT NULL OR d.branch_cd IS NOT NULL)
+      WHERE d.is_active = true
+        AND (d.course_cd IS NOT NULL OR d.branch_cd IS NOT NULL)
+        AND COALESCE(c.is_active, true) = true
+      ORDER BY
+        NULLIF(regexp_replace(COALESCE(d.course_cd, c.course_cd, c.code, ''), '\\D', '', 'g'), '')::int ASC NULLS LAST,
+        COALESCE(d.course_cd, c.course_cd, c.code, '') ASC,
+        NULLIF(regexp_replace(COALESCE(d.branch_cd, d.code, ''), '\\D', '', 'g'), '')::int ASC NULLS LAST,
+        COALESCE(d.branch_cd, d.code, '') ASC,
+        d.name ASC
     `;
     const deptsRaw = await this.ds.query(deptQuery).catch(() => []);
+    const allDeptsList = await this.ds.query(
+      `SELECT id, code, name, course_cd, branch_cd FROM "${schema}".departments WHERE is_active = true`,
+    ).catch(() => []);
+
+    // Count total active academic branches per course BEFORE user/filter narrowing
+    // so multi-branch courses never treat branchless records as belonging to a single filtered branch.
+    const courseBranchCount = new Map<string, number>();
+    for (const d of (Array.isArray(deptsRaw) ? deptsRaw : [])) {
+      const c = String(d.course_cd || '').trim().toLowerCase();
+      if (c) courseBranchCount.set(c, (courseBranchCount.get(c) || 0) + 1);
+    }
 
     let filteredDepts = Array.isArray(deptsRaw) ? deptsRaw : [];
 
@@ -356,8 +375,17 @@ export class AnalyticsService {
       );
     }
 
-    // If no active departments found, synthesize from matching course (or all courses if no course filter)
-    if (filteredDepts.length === 0) {
+    // Guarantee deterministic Course -> Branch numeric sort order (e.g. Course #1 B.TECH. branches 1..8 first)
+    filteredDepts.sort((a: any, b: any) => {
+      const crsCmp = String(a.course_cd || '').localeCompare(String(b.course_cd || ''), undefined, { numeric: true, sensitivity: 'base' });
+      if (crsCmp !== 0) return crsCmp;
+      const brCmp = String(a.branch_cd || a.department_code || '').localeCompare(String(b.branch_cd || b.department_code || ''), undefined, { numeric: true, sensitivity: 'base' });
+      if (brCmp !== 0) return brCmp;
+      return String(a.department_name || '').localeCompare(String(b.department_name || ''));
+    });
+
+    // If departments table has no academic course/branch rows at all, synthesize from matching courses
+    if (filteredDepts.length === 0 && (!Array.isArray(deptsRaw) || deptsRaw.length === 0)) {
       const coursesRes = filter?.courseCd
         ? await this.ds.query(`SELECT code, course_cd, name FROM "${schema}".courses WHERE is_active = true AND (LOWER(course_cd) = LOWER($1) OR LOWER(code) = LOWER($1)) LIMIT 1`, [filter.courseCd]).catch(() => [])
         : await this.ds.query(`SELECT code, course_cd, name FROM "${schema}".courses WHERE is_active = true LIMIT 10`).catch(() => []);
@@ -366,7 +394,7 @@ export class AnalyticsService {
           department_id: c.code || '1',
           department_code: c.code || '1',
           department_name: `${c.name} Department`,
-          branch_cd: c.course_cd || c.code || '1',
+          branch_cd: '',
           course_cd: c.course_cd || c.code || '1',
           course_name: c.name,
           hod_user_id: null,
@@ -513,19 +541,115 @@ export class AnalyticsService {
     const tutorialsRows = Array.isArray(tutorialsCount) ? tutorialsCount : [];
     const miniProjectsRows = Array.isArray(miniProjectsCount) ? miniProjectsCount : [];
 
-    // Helper to match a record strictly to a department/course/branch
-    const matchesDept = (rec: any, crsCd: string, brCd: string, deptIdStr: string) => {
-      const rCrs = String(rec.course_cd || rec.course_id || '').trim().toLowerCase();
-      const rBr = String(rec.branch_cd || rec.branch_id || '').trim().toLowerCase();
-      const rDept = String(rec.department_id || '').trim().toLowerCase();
-      if (deptIdStr && rDept && rDept === deptIdStr) return true;
-      if (crsCd && rCrs) {
-        if (rCrs !== crsCd) return false;
-        // If branch is also specified on the record and dept has a branch code, check branch match when distinct
-        if (brCd && rBr && rBr !== brCd && rBr !== crsCd) return false;
-        return true;
+    // Build lookup indexes for strict course/branch isolation (handles legacy/unlinked department IDs
+    // and missing metadata without ever cross-leaking records across sibling branches).
+    const extractAliasKeys = (name: any, code?: any): string[] => {
+      const keys = new Set<string>();
+      const add = (raw: string) => {
+        const clean = raw.trim().toLowerCase();
+        if (!clean || /^\d+$/.test(clean)) return;
+        keys.add(clean);
+        const alnum = clean.replace(/[^a-z0-9]/g, '');
+        if (alnum) keys.add(alnum);
+      };
+      const n = String(name || '').trim().toLowerCase();
+      if (n) {
+        const paren = n.match(/^\(([^)]+)\)$/);
+        if (paren?.[1]) add(paren[1]);
+        add(n.replace(/\s+(department|dept)\s*$/i, ''));
+        add(n);
       }
-      if (brCd && rBr && rBr === brCd) return true;
+      if (code) add(String(code));
+      return Array.from(keys);
+    };
+
+    const allDeptById = new Map<string, { courseCd: string; branchCd: string; aliases: string[] }>();
+    for (const d of (Array.isArray(allDeptsList) ? allDeptsList : [])) {
+      const id = String(d.id || '').trim().toLowerCase();
+      if (!id) continue;
+      allDeptById.set(id, {
+        courseCd: String(d.course_cd || '').trim().toLowerCase(),
+        branchCd: String(d.branch_cd || '').trim().toLowerCase(),
+        aliases: extractAliasKeys(d.name, d.code),
+      });
+    }
+
+    const subjectById = new Map<string, any>();
+    for (const s of (Array.isArray(rawSubjects) ? rawSubjects : [])) {
+      if (s.id) subjectById.set(String(s.id).trim().toLowerCase(), s);
+      if (s.code) subjectById.set(String(s.code).trim().toLowerCase(), s);
+    }
+
+    // Strict record-to-(course, branch) matcher: never leaks records from one branch into another
+    const matchesDept = (
+      rec: any,
+      crsCd: string,
+      brCd: string,
+      deptIdStr: string,
+      deptAliases: string[],
+      cBranchCount: number,
+    ): boolean => {
+      let rCrs = String(rec.course_cd || rec.course_id || '').trim().toLowerCase();
+      let rBr = String(rec.branch_cd || rec.branch_id || '').trim().toLowerCase();
+      let rDept = String(rec.department_id || '').trim().toLowerCase();
+
+      const subKey = String(rec.subject_id || rec.subject_code || '').trim().toLowerCase();
+      const fallbackSubj = subKey ? subjectById.get(subKey) : undefined;
+      if (fallbackSubj) {
+        const fCrs = String(fallbackSubj.course_cd || '').trim().toLowerCase();
+        const fBr = String(fallbackSubj.branch_cd || '').trim().toLowerCase();
+        const fDept = String(fallbackSubj.department_id || '').trim().toLowerCase();
+        if (!rCrs && fCrs) rCrs = fCrs;
+        if (!rBr && fBr && (!rCrs || !fCrs || rCrs === fCrs)) rBr = fBr;
+        if (!rDept && fDept && (!rCrs || !fCrs || rCrs === fCrs)) rDept = fDept;
+      }
+
+      // 1. Strict course boundary (checked before department_id so stale dept links cannot cross courses)
+      if (crsCd && rCrs && rCrs !== crsCd) {
+        return false;
+      }
+
+      const recDeptInfo = rDept ? allDeptById.get(rDept) : undefined;
+      if (!rCrs && crsCd && recDeptInfo?.courseCd && recDeptInfo.courseCd !== crsCd) {
+        return false;
+      }
+
+      // 2. Strict branch boundary when record specifies branch_cd / branch_id
+      if (rBr) {
+        if (brCd && rBr === brCd) return true;
+        if (deptIdStr && rBr === deptIdStr) return true;
+        const brDeptInfo = allDeptById.get(rBr);
+        if (brDeptInfo) {
+          if (brDeptInfo.courseCd && crsCd && brDeptInfo.courseCd !== crsCd) return false;
+          if (brDeptInfo.branchCd && brCd) return brDeptInfo.branchCd === brCd;
+          if (!brDeptInfo.courseCd && !brDeptInfo.branchCd) {
+            return cBranchCount <= 1 || deptAliases.some((a) => brDeptInfo.aliases.includes(a));
+          }
+        }
+        if (!brCd && crsCd && rCrs === crsCd && cBranchCount <= 1) return true;
+        return false;
+      }
+
+      // 3. Record lacks branch_cd; resolve strictly via department_id
+      if (rDept) {
+        if (deptIdStr && rDept === deptIdStr) return true;
+        if (recDeptInfo) {
+          if (recDeptInfo.branchCd && brCd) {
+            return recDeptInfo.branchCd === brCd && (!recDeptInfo.courseCd || !crsCd || recDeptInfo.courseCd === crsCd);
+          }
+          if (!recDeptInfo.courseCd && !recDeptInfo.branchCd) {
+            if (cBranchCount <= 1 && rCrs && crsCd && rCrs === crsCd) return true;
+            return deptAliases.some((a) => recDeptInfo.aliases.includes(a));
+          }
+        }
+        return false;
+      }
+
+      // 4. Course-only record: only attach when course has at most one active branch
+      if (crsCd && rCrs === crsCd) {
+        return !brCd || cBranchCount <= 1;
+      }
+
       return false;
     };
 
@@ -534,9 +658,12 @@ export class AnalyticsService {
       const crsCd = String(dept.course_cd || '').trim().toLowerCase();
       const brCd = String(dept.branch_cd || dept.department_code || '').trim().toLowerCase();
       const deptIdStr = String(dept.department_id || '').trim().toLowerCase();
+      const deptAliases = extractAliasKeys(dept.department_name, dept.department_code);
+      const cBranchCount = crsCd ? (courseBranchCount.get(crsCd) || 1) : 1;
+      const isForDept = (rec: any) => matchesDept(rec, crsCd, brCd, deptIdStr, deptAliases, cBranchCount);
 
       // Filter subjects for this department/branch
-      const effectiveSubjects = allSubjects.filter((s: any) => matchesDept(s, crsCd, brCd, deptIdStr));
+      const effectiveSubjects = allSubjects.filter(isForDept);
 
       // ── 1. CO-PO Matrix Mapping ──
       const subjectMappingList = effectiveSubjects.map((s: any) => {
@@ -545,6 +672,10 @@ export class AnalyticsService {
         const foundMatrix = allMatrices.find((m: any) => {
           const mSubId = String(m.subject_id || '').trim().toLowerCase();
           const mSubCode = String(m.subject_code || '').trim().toLowerCase();
+          const mCrs = String(m.course_cd || '').trim().toLowerCase();
+          const mBr = String(m.branch_cd || '').trim().toLowerCase();
+          if (crsCd && mCrs && mCrs !== crsCd) return false;
+          if (brCd && mBr && mBr !== brCd) return false;
           const hasData = m.matrix_data && typeof m.matrix_data === 'object' && Object.keys(m.matrix_data).length > 0;
           return hasData && (mSubId === subIdStr || mSubCode === subCodeStr || mSubId === subCodeStr);
         });
@@ -564,8 +695,8 @@ export class AnalyticsService {
       const copoStatus: 'COMPLIANT' | 'PARTIAL' | 'PENDING' = copoScore >= 80 ? 'COMPLIANT' : copoScore >= 40 ? 'PARTIAL' : 'PENDING';
 
       // ── 2. Timetable Up-to-date ──
-      const deptSlots = allSlots.filter((slot: any) => matchesDept(slot, crsCd, brCd, deptIdStr));
-      const deptDrafts = allDrafts.filter((draft: any) => matchesDept(draft, crsCd, brCd, deptIdStr));
+      const deptSlots = allSlots.filter(isForDept);
+      const deptDrafts = allDrafts.filter(isForDept);
 
       const approvedDraftsCount = deptDrafts.filter((d: any) => d.status === 'HOD_APPROVED').length;
       const hasActiveSlots = deptSlots.length > 0;
@@ -573,7 +704,7 @@ export class AnalyticsService {
       const timetableStatus: 'UP_TO_DATE' | 'PARTIAL' | 'NEEDS_UPDATE' = timetableScore >= 80 ? 'UP_TO_DATE' : timetableScore >= 50 ? 'PARTIAL' : 'NEEDS_UPDATE';
 
       // ── 3. Question Bank & Blooms ──
-      const deptQuestions = allQuestions.filter((q: any) => matchesDept(q, crsCd, brCd, deptIdStr));
+      const deptQuestions = allQuestions.filter(isForDept);
 
       const blooms = {
         remembering: 0,
@@ -600,8 +731,8 @@ export class AnalyticsService {
       const qbStatus: 'EXCELLENT' | 'ADEQUATE' | 'NEEDS_QUESTIONS' = qbScore >= 80 ? 'EXCELLENT' : qbScore >= 40 ? 'ADEQUATE' : 'NEEDS_QUESTIONS';
 
       // ── 4. Question Design Paper & Theory Evaluation ──
-      const effectivePapers = allPapers.filter((p: any) => matchesDept(p, crsCd, brCd, deptIdStr));
-      const deptEvaluations = allEvaluations.filter((ev: any) => matchesDept(ev, crsCd, brCd, deptIdStr));
+      const effectivePapers = allPapers.filter(isForDept);
+      const deptEvaluations = allEvaluations.filter(isForDept);
       const evaluatedCount = deptEvaluations.length;
       const totalPapersCount = effectivePapers.length;
       const draftPapersCount = effectivePapers.filter((p: any) => p.status === 'DRAFT').length;
@@ -617,7 +748,7 @@ export class AnalyticsService {
       const approvalStatus: 'APPROVED' | 'PARTIALLY_APPROVED' | 'PENDING' = approvalRate >= 70 ? 'APPROVED' : approvalRate >= 40 ? 'PARTIALLY_APPROVED' : 'PENDING';
 
       // ── 6. Lesson Plan Material Updating ──
-      const effectiveLessons = allLessons.filter((l: any) => matchesDept(l, crsCd, brCd, deptIdStr));
+      const effectiveLessons = allLessons.filter(isForDept);
       const lessonCount = effectiveLessons.length;
       const lessonScore = lessonCount > 0 ? Math.min(100, lessonCount * 50) : 0;
       const lessonStatus: 'UP_TO_DATE' | 'PARTIAL' | 'BEHIND' = lessonScore >= 70 ? 'UP_TO_DATE' : lessonScore >= 30 ? 'PARTIAL' : 'BEHIND';
@@ -627,9 +758,9 @@ export class AnalyticsService {
       const chatStatus: 'ACTIVE' | 'QUIET' | 'INACTIVE' = totalChatMessages > 5 ? 'ACTIVE' : totalChatGroups > 0 ? 'QUIET' : 'INACTIVE';
 
       // ── 8. Academic Portfolio (Seminars | Tutorials | Mini Projects) ──
-      const deptSeminars = seminarsRows.filter((r: any) => matchesDept(r, crsCd, brCd, deptIdStr));
-      const deptTutorials = tutorialsRows.filter((r: any) => matchesDept(r, crsCd, brCd, deptIdStr));
-      const deptMiniProjects = miniProjectsRows.filter((r: any) => matchesDept(r, crsCd, brCd, deptIdStr));
+      const deptSeminars = seminarsRows.filter(isForDept);
+      const deptTutorials = tutorialsRows.filter(isForDept);
+      const deptMiniProjects = miniProjectsRows.filter(isForDept);
 
       const dSemCount = deptSeminars.length;
       const dSemVerified = deptSeminars.filter((r: any) => r.status === 'VERIFIED' || r.verified_at != null).length;
@@ -644,7 +775,7 @@ export class AnalyticsService {
       const portfolioStatus: 'ACTIVE' | 'IN_PROGRESS' | 'PENDING' = portfolioScore >= 70 ? 'ACTIVE' : portfolioScore >= 40 ? 'IN_PROGRESS' : 'PENDING';
 
       // ── 9. Attendance ──
-      const deptAttSessions = attendanceSessionsRaw.filter((a: any) => matchesDept(a, crsCd, brCd, deptIdStr));
+      const deptAttSessions = attendanceSessionsRaw.filter(isForDept);
       const deptSessionIds = new Set(deptAttSessions.map((a: any) => String(a.id)));
       const deptAttRecords = attendanceRecordsRaw.filter((r: any) => deptSessionIds.has(String(r.session_id)));
       const dTotalAttRecords = deptAttRecords.length;

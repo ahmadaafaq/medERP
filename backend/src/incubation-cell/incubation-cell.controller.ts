@@ -51,7 +51,6 @@ export class IncubationCellController {
     };
   }
 
-  @Public()
   @Get('meta')
   async getHierarchyMeta(
     @TenantSlug() tenantSlug: string,
@@ -61,7 +60,6 @@ export class IncubationCellController {
     return this.incubationService.getHierarchyMeta(slug);
   }
 
-  @Public()
   @Get('projects')
   async getIncubationProjects(
     @TenantSlug() tenantSlug: string,
@@ -73,7 +71,6 @@ export class IncubationCellController {
     return this.incubationService.getIncubationProjects(slug, query, user);
   }
 
-  @Public()
   @Patch('projects/:id/status')
   async updateIncubationStatus(
     @TenantSlug() tenantSlug: string,

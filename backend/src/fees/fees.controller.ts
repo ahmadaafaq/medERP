@@ -25,7 +25,6 @@ export class FeesController {
     return this.feesService.recordPayment(tenantSlug, dto);
   }
 
-  @Public()
   @Get(':rollno')
   async getStudentFees(@Tenant() tenantSlug: string, @Param('rollno') rollno: string) {
     return this.feesService.getStudentFees(tenantSlug, rollno);

@@ -102,7 +102,6 @@ export class StudentCredentialsController {
     return this.credentialsService.reviewCredential(tenantSlug, id, dto, user);
   }
 
-  @Public()
   @Get('student/:regNo/approved')
   @ApiOperation({ summary: 'Public/ERP query for approved credentials for a student' })
   async getApprovedCredentials(

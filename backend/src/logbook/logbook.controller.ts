@@ -58,7 +58,6 @@ export class LogbookController {
   // ==========================================
   // 1. DASHBOARD & PROFILE STATS
   // ==========================================
-  @Public()
   @Get('dashboard/overview')
   @ApiOperation({ summary: 'Get student digital logbook dashboard stats & completion matrix' })
   async getDashboardStats(
@@ -76,7 +75,6 @@ export class LogbookController {
   // ==========================================
   // 2. MINI PROJECT (Faculty assign, Student track)
   // ==========================================
-  @Public()
   @Get('mini-project')
   @ApiOperation({ summary: 'Get assigned mini project topic, prompt and tech stack' })
   async getMiniProject(
@@ -92,7 +90,6 @@ export class LogbookController {
     return this.logbookService.getMiniProject(tenantSlug, studentId, { courseId, batchId, branchId, semesterId });
   }
 
-  @Public()
   @Post('mini-project')
   @ApiOperation({ summary: 'Faculty publish & assign mini project topic with tech stack' })
   async createMiniProject(
@@ -104,7 +101,6 @@ export class LogbookController {
     return this.logbookService.createOrAssignMiniProject(tenantSlug, facultyId, dto);
   }
 
-  @Public()
   @Patch('mini-project/:id')
   @ApiOperation({ summary: 'Update mini project details, repository link, live demo URL' })
   async updateMiniProject(
@@ -115,7 +111,6 @@ export class LogbookController {
     return this.logbookService.updateMiniProject(tenantSlug, id, dto);
   }
 
-  @Public()
   @Post('mini-project/:id/upload-doc')
   @ApiOperation({ summary: 'Upload physical project documentation file (PDF, DOCX, ZIP up to 25MB)' })
   @ApiConsumes('multipart/form-data')
@@ -131,7 +126,6 @@ export class LogbookController {
     return this.logbookService.uploadProjectDocument(tenantSlug, id, file, studentIdentifier);
   }
 
-  @Public()
   @Get('mini-project/:id/document')
   @ApiOperation({ summary: 'Stream and view/download physical project documentation report' })
   async downloadProjectDocument(
@@ -143,7 +137,6 @@ export class LogbookController {
     return this.logbookService.streamProjectDocument(tenantSlug, id, queryStudentId, res);
   }
 
-  @Public()
   @Get(['submission/:id/document', 'submissions/:id/document'])
   @ApiOperation({ summary: 'Stream and view/download seminar/topic submission document' })
   async downloadSubmissionDocument(
@@ -168,7 +161,6 @@ export class LogbookController {
     return this.logbookService.deleteProjectDocument(tenantSlug, id, studentIdentifier);
   }
 
-  @Public()
   @Get('mini-projects/all')
   @ApiOperation({ summary: 'Faculty view all assigned mini projects' })
   async getAllFacultyMiniProjects(
@@ -186,7 +178,6 @@ export class LogbookController {
     return this.logbookService.getAllFacultyMiniProjects(tenantSlug, facultyId, { courseId, batchId, branchId, semesterId, section, subjectId });
   }
 
-  @Public()
   @Get('mini-projects/applicants')
   @ApiOperation({ summary: 'Faculty view enrolled mini project applicants and their weekly tracking' })
   async getMiniProjectApplicants(
@@ -202,7 +193,6 @@ export class LogbookController {
     return this.logbookService.getMiniProjectApplicants(tenantSlug, projectId, { courseId, batchId, branchId, semesterId, section, subjectId });
   }
 
-  @Public()
   @Post('mini-projects/finalize-lock')
   @ApiOperation({ summary: 'Faculty grade, lock and close mini project for candidate' })
   async finalizeAndLockStudentProject(
@@ -214,7 +204,6 @@ export class LogbookController {
     return this.logbookService.finalizeAndLockStudentProject(tenantSlug, facultyId, dto);
   }
 
-  @Public()
   @Patch('weekly-logs/:id/evaluate')
   @ApiOperation({ summary: 'Faculty evaluate weekly log with marks and remarks' })
   async evaluateWeeklyLog(
@@ -227,7 +216,6 @@ export class LogbookController {
     return this.logbookService.evaluateWeeklyLog(tenantSlug, id, facultyId, dto);
   }
 
-  @Public()
   @Get('weekly-logs/all')
   @ApiOperation({ summary: 'Faculty view all students weekly project progress logs' })
   async getAllWeeklyLogs(
@@ -244,7 +232,6 @@ export class LogbookController {
   // ==========================================
   // 3. WEEKLY LOGS (Add / View / Edit / Delete)
   // ==========================================
-  @Public()
   @Get('weekly-logs')
   @ApiOperation({ summary: 'Get student weekly log entries' })
   async getWeeklyLogs(
@@ -256,7 +243,6 @@ export class LogbookController {
     return this.logbookService.getWeeklyLogs(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('weekly-logs')
   @ApiOperation({ summary: 'Submit weekly work log entry' })
   async createWeeklyLog(
@@ -268,7 +254,6 @@ export class LogbookController {
     return this.logbookService.createWeeklyLog(tenantSlug, studentId, dto);
   }
 
-  @Public()
   @Patch('weekly-logs/:id')
   @ApiOperation({ summary: 'Update existing weekly log entry' })
   async updateWeeklyLog(
@@ -279,7 +264,6 @@ export class LogbookController {
     return this.logbookService.updateWeeklyLog(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('weekly-logs/:id')
   @ApiOperation({ summary: 'Delete weekly log entry' })
   async deleteWeeklyLog(@Tenant() tenantSlug: string, @Param('id') id: string) {
@@ -289,7 +273,6 @@ export class LogbookController {
   // ==========================================
   // 4. SEMINARS (Add / View / Edit / Delete)
   // ==========================================
-  @Public()
   @Get('seminars')
   @ApiOperation({ summary: 'Get student seminar presentations' })
   async getSeminars(
@@ -301,7 +284,6 @@ export class LogbookController {
     return this.logbookService.getSeminars(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('seminars')
   @ApiOperation({ summary: 'Record seminar presentation' })
   async createSeminar(
@@ -313,7 +295,6 @@ export class LogbookController {
     return this.logbookService.createSeminar(tenantSlug, studentId, dto);
   }
 
-  @Public()
   @Patch('seminars/:id')
   @ApiOperation({ summary: 'Update seminar presentation' })
   async updateSeminar(
@@ -324,7 +305,6 @@ export class LogbookController {
     return this.logbookService.updateSeminar(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('seminars/:id')
   @ApiOperation({ summary: 'Delete seminar entry' })
   async deleteSeminar(@Tenant() tenantSlug: string, @Param('id') id: string) {
@@ -334,7 +314,6 @@ export class LogbookController {
   // ==========================================
   // 5. TUTORIALS (Add / View / Edit / Delete)
   // ==========================================
-  @Public()
   @Get('tutorials')
   @ApiOperation({ summary: 'Get student tutorial submissions' })
   async getTutorials(
@@ -346,7 +325,6 @@ export class LogbookController {
     return this.logbookService.getTutorials(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('tutorials')
   @ApiOperation({ summary: 'Submit tutorial problem solution' })
   async createTutorial(
@@ -358,7 +336,6 @@ export class LogbookController {
     return this.logbookService.createTutorial(tenantSlug, studentId, dto);
   }
 
-  @Public()
   @Patch('tutorials/:id')
   @ApiOperation({ summary: 'Update tutorial problem solution' })
   async updateTutorial(
@@ -369,7 +346,6 @@ export class LogbookController {
     return this.logbookService.updateTutorial(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('tutorials/:id')
   @ApiOperation({ summary: 'Delete tutorial entry' })
   async deleteTutorial(@Tenant() tenantSlug: string, @Param('id') id: string) {
@@ -379,7 +355,6 @@ export class LogbookController {
   // ==========================================
   // 6. TECHNICAL ACTIVITIES (Add / View / Edit / Delete)
   // ==========================================
-  @Public()
   @Get('technical-activities')
   @ApiOperation({ summary: 'Get student co-curricular technical activities' })
   async getTechnicalActivities(
@@ -391,7 +366,6 @@ export class LogbookController {
     return this.logbookService.getTechnicalActivities(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('technical-activities')
   @ApiOperation({ summary: 'Add technical workshop / certification / hackathon entry' })
   async createTechnicalActivity(
@@ -403,7 +377,6 @@ export class LogbookController {
     return this.logbookService.createTechnicalActivity(tenantSlug, studentId, dto);
   }
 
-  @Public()
   @Patch('technical-activities/:id')
   @ApiOperation({ summary: 'Update technical activity entry' })
   async updateTechnicalActivity(
@@ -414,7 +387,6 @@ export class LogbookController {
     return this.logbookService.updateTechnicalActivity(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('technical-activities/:id')
   @ApiOperation({ summary: 'Delete technical activity entry' })
   async deleteTechnicalActivity(@Tenant() tenantSlug: string, @Param('id') id: string) {
@@ -424,7 +396,6 @@ export class LogbookController {
   // ==========================================
   // 7. PROGRESS REVIEWS (Review 0 to 3)
   // ==========================================
-  @Public()
   @Get('reviews')
   @ApiOperation({ summary: 'Get student project review milestones 0 to 3' })
   async getProjectReviews(
@@ -436,7 +407,6 @@ export class LogbookController {
     return this.logbookService.getProjectReviews(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('reviews')
   @ApiOperation({ summary: 'Faculty grade and review milestone stage' })
   async createProjectReview(
@@ -451,7 +421,6 @@ export class LogbookController {
   // ==========================================
   // 8. FACULTY REMARKS & MENTORING
   // ==========================================
-  @Public()
   @Get('faculty-remarks')
   @ApiOperation({ summary: 'Get faculty mentoring remarks timeline' })
   async getFacultyRemarks(
@@ -463,7 +432,6 @@ export class LogbookController {
     return this.logbookService.getFacultyRemarks(tenantSlug, studentId);
   }
 
-  @Public()
   @Post('faculty-remarks')
   @ApiOperation({ summary: 'Faculty post mentoring remarks with signature stamp' })
   async createFacultyRemark(
@@ -478,7 +446,6 @@ export class LogbookController {
   // ==========================================
   // 9. FINAL EVALUATION
   // ==========================================
-  @Public()
   @Get('final-evaluation')
   @ApiOperation({ summary: 'Get consolidated final rubric evaluation and grade sheet' })
   async getFinalEvaluation(
@@ -493,7 +460,6 @@ export class LogbookController {
   // ==========================================
   // 10. UNIVERSAL FACULTY REVIEW & SIGN-OFF
   // ==========================================
-  @Public()
   @Post('faculty/review-action')
   @ApiOperation({ summary: 'Faculty approve/grade/sign-off any logbook deliverable' })
   async facultyReviewAction(
@@ -508,13 +474,11 @@ export class LogbookController {
   // ==========================================
   // LEGACY TOPICS & SUBMISSIONS
   // ==========================================
-  @Public()
   @Get('categories')
   async getCategories(@Tenant() tenantSlug: string, @Query('courseId') courseId?: string, @Query('departmentId') departmentId?: string) {
     return this.logbookService.getCategories(tenantSlug, { courseId, departmentId });
   }
 
-  @Public()
   @Get('academic-structure')
   @ApiOperation({ summary: 'Get academic hierarchy options for course, branch, batch, and semester' })
   async getAcademicStructure(
@@ -525,7 +489,6 @@ export class LogbookController {
     return this.logbookService.getAcademicStructure(tenantSlug, courseCd || courseId);
   }
 
-  @Public()
   @Post('seminar-tutorial-topic')
   @ApiOperation({ summary: 'Faculty publish a seminar or tutorial assignment topic' })
   async createSeminarOrTutorialTopic(
@@ -537,20 +500,17 @@ export class LogbookController {
     return this.logbookService.createSeminarOrTutorialTopic(tenantSlug, facultyId, dto);
   }
 
-  @Public()
   @Post('categories')
   async createCategory(@Tenant() tenantSlug: string, @Body() dto: CreateLogbookCategoryDto) {
     return this.logbookService.createCategory(tenantSlug, dto);
   }
 
-  @Public()
   @Post('topics')
   async createTopic(@Tenant() tenantSlug: string, @CurrentUser() user: any, @Body() dto: CreateLogbookTopicDto) {
     const facultyId = user?.profile?.id || user?.userId || user?.id || user?.sub || '00000000-0000-0000-0000-000000000001';
     return this.logbookService.createTopic(tenantSlug, facultyId, dto);
   }
 
-  @Public()
   @Get('topics')
   async getTopics(
     @Tenant() tenantSlug: string,
@@ -582,39 +542,33 @@ export class LogbookController {
     });
   }
 
-  @Public()
   @Get('topics/:id')
   async getTopicById(@Tenant() tenantSlug: string, @Param('id') id: string) {
     return this.logbookService.getTopicById(tenantSlug, id);
   }
 
-  @Public()
   @Patch('topics/:id')
   async updateTopic(@Tenant() tenantSlug: string, @Param('id') id: string, @Body() dto: UpdateLogbookTopicDto) {
     return this.logbookService.updateTopic(tenantSlug, id, dto);
   }
 
-  @Public()
   @Delete('topics/:id')
   async deleteTopic(@Tenant() tenantSlug: string, @Param('id') id: string) {
     return this.logbookService.deleteTopic(tenantSlug, id);
   }
 
-  @Public()
   @Post('submissions')
   async createSubmission(@Tenant() tenantSlug: string, @CurrentUser() user: any, @Body() dto: CreateLogbookSubmissionDto) {
     const studentId = dto.studentId || user?.profile?.id || user?.sub || user?.id || user?.userId;
     return this.logbookService.createSubmission(tenantSlug, studentId, dto);
   }
 
-  @Public()
   @Get('submissions/me')
   async getMySubmissions(@Tenant() tenantSlug: string, @CurrentUser() user: any, @Query('studentId') queryStudentId?: string) {
     const studentId = queryStudentId || user?.profile?.id || user?.sub || user?.id || user?.userId;
     return this.logbookService.getMySubmissions(tenantSlug, studentId);
   }
 
-  @Public()
   @Get('submissions')
   async getSubmissions(
     @Tenant() tenantSlug: string,
@@ -643,7 +597,6 @@ export class LogbookController {
     });
   }
 
-  @Public()
   @Get('submissions/:id')
   async getSubmissionById(
     @Tenant() tenantSlug: string,
@@ -654,14 +607,12 @@ export class LogbookController {
     return this.logbookService.getSubmissionById(slug, id);
   }
 
-  @Public()
   @Post('submissions/:id/evaluate')
   async evaluateSubmission(@Tenant() tenantSlug: string, @CurrentUser() user: any, @Param('id') id: string, @Body() dto: EvaluateLogbookSubmissionDto) {
     const facultyId = user?.profile?.id || user?.userId || user?.id || user?.sub || '00000000-0000-0000-0000-000000000001';
     return this.logbookService.evaluateSubmission(tenantSlug, id, facultyId, dto);
   }
 
-  @Public()
   @Post('submissions/:id/annotations')
   @ApiOperation({ summary: 'Autosave draft markup annotations, marks, and remarks for a submission' })
   async saveAnnotations(
@@ -672,7 +623,6 @@ export class LogbookController {
     return this.logbookService.saveAnnotations(tenantSlug, id, dto);
   }
 
-  @Public()
   @Post('submissions/:id/finalize')
   @ApiOperation({ summary: 'Finalize digital evaluation, stamp annotations with pdf-lib, and sign off' })
   async finalizeEvaluation(
@@ -685,7 +635,6 @@ export class LogbookController {
     return this.logbookService.finalizeEvaluation(tenantSlug, id, facultyId, dto);
   }
 
-  @Public()
   @Get('submissions/:id/evaluated-pdf')
   @ApiOperation({ summary: 'Stream evaluated PDF with visual markup and faculty verification seal' })
   async streamEvaluatedPdf(
@@ -698,7 +647,6 @@ export class LogbookController {
     return this.logbookService.streamEvaluatedPdf(slug, id, res);
   }
 
-  @Public()
   @Get('submissions/:id/original-pdf')
   @ApiOperation({ summary: 'Stream original submitted PDF before evaluation' })
   async streamOriginalPdf(
@@ -711,8 +659,6 @@ export class LogbookController {
     return this.logbookService.streamOriginalPdf(slug, id, res);
   }
 
-  @Public()
-  @Public()
   @Get('admin/all-entries')
   @ApiOperation({ summary: 'Admin view all logbook submissions, seminars, tutorials, and deliverables with faculty evaluations' })
   async getAllAdminLogbookEntries(
@@ -736,7 +682,6 @@ export class LogbookController {
     });
   }
 
-  @Public()
   @Get('leaderboard')
   async getLeaderboard(
     @Tenant() tenantSlug: string,
@@ -757,14 +702,12 @@ export class LogbookController {
     });
   }
 
-  @Public()
   @Get('notifications/me')
   async getNotifications(@Tenant() tenantSlug: string, @CurrentUser() user: any) {
     const userId = user?.profile?.id || user?.userId || user?.id;
     return this.logbookService.getNotifications(tenantSlug, userId);
   }
 
-  @Public()
   @Patch('notifications/:id/read')
   async markNotificationRead(@Tenant() tenantSlug: string, @Param('id') id: string) {
     return this.logbookService.markNotificationRead(tenantSlug, id);

@@ -19,7 +19,10 @@ export class FilesController {
   }
 
   @Get('presign/download/*')
-  async getDownloadUrl(@Param('0') key: string) {
-    return this.filesService.generateDownloadPresignedUrl(key);
+  async getDownloadUrl(
+    @Tenant() tenantSlug: string,
+    @Param('0') key: string,
+  ) {
+    return this.filesService.generateDownloadPresignedUrl(tenantSlug, key);
   }
 }

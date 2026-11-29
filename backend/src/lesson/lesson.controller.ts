@@ -71,7 +71,6 @@ export class LessonController {
     };
   }
 
-  @Public()
   @Post()
   @ApiOperation({ summary: 'Upload a new lesson material (max 25MB)' })
   @ApiConsumes('multipart/form-data')
@@ -93,7 +92,6 @@ export class LessonController {
     return { success: true, message: 'Lesson uploaded successfully', data };
   }
 
-  @Public()
   @Get()
   @ApiOperation({ summary: 'List role-scoped lessons' })
   @ApiQuery({ name: 'colgCd', required: false })
@@ -129,7 +127,6 @@ export class LessonController {
     return { success: true, data };
   }
 
-  @Public()
   @Get('recent')
   @ApiOperation({ summary: 'Get recent lessons for dashboard widget' })
   @ApiQuery({ name: 'limit', required: false })
@@ -161,7 +158,6 @@ export class LessonController {
     return { success: true, data };
   }
 
-  @Public()
   @Get(':id/download')
   @ApiOperation({ summary: 'Stream and download lesson file binary' })
   async downloadLessonFile(
@@ -200,7 +196,6 @@ export class LessonController {
     return res.send(lessonContent);
   }
 
-  @Public()
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a scheduled lesson' })
   async deleteLesson(

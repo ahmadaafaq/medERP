@@ -92,7 +92,6 @@ export class InternshipsController {
     );
   }
 
-  @Public()
   @Post('create')
   async createProgram(
     @TenantSlug() tenantSlug: string,
@@ -104,7 +103,6 @@ export class InternshipsController {
     return this.internshipsService.createProgram(slug, dto, user);
   }
 
-  @Public()
   @Get('my-certificates')
   async getMyCertificates(
     @TenantSlug() tenantSlug: string,
@@ -124,7 +122,6 @@ export class InternshipsController {
     return this.internshipsService.getMyCertificates(slug, user);
   }
 
-  @Public()
   @Get('list')
   async listPrograms(
     @TenantSlug() tenantSlug: string,
@@ -139,7 +136,6 @@ export class InternshipsController {
     return this.internshipsService.listPrograms(slug, user, category, feeType, campusType);
   }
 
-  @Public()
   @Get(':id')
   async getProgramById(
     @TenantSlug() tenantSlug: string,
@@ -151,7 +147,6 @@ export class InternshipsController {
     return this.internshipsService.getProgramById(slug, id);
   }
 
-  @Public()
   @Post('apply')
   async applyProgram(
     @TenantSlug() tenantSlug: string,
@@ -162,7 +157,6 @@ export class InternshipsController {
     return this.internshipsService.applyProgram(tenantSlug, dto, user);
   }
 
-  @Public()
   @Post(':id/payment')
   async processPayment(
     @TenantSlug() tenantSlug: string,
@@ -173,7 +167,6 @@ export class InternshipsController {
     return this.internshipsService.processPayment(tenantSlug, applicationId, user);
   }
 
-  @Public()
   @Get(':id/applicants')
   async getApplicants(
     @TenantSlug() tenantSlug: string,
@@ -185,7 +178,6 @@ export class InternshipsController {
     return this.internshipsService.getApplicants(slug, programId);
   }
 
-  @Public()
   @Patch(':id/lock')
   async toggleLockApplicants(
     @TenantSlug() tenantSlug: string,
@@ -195,7 +187,6 @@ export class InternshipsController {
     return this.internshipsService.toggleLockApplicants(tenantSlug, programId, dto.locked);
   }
 
-  @Public()
   @Patch('applications/:id/status')
   async updateApplicationStatus(
     @TenantSlug() tenantSlug: string,
@@ -205,7 +196,6 @@ export class InternshipsController {
     return this.internshipsService.updateApplicationStatus(tenantSlug, applicationId, dto);
   }
 
-  @Public()
   @Post('applications/upload-certificate')
   async uploadCertificate(
     @TenantSlug() tenantSlug: string,
@@ -214,7 +204,6 @@ export class InternshipsController {
     return this.internshipsService.uploadExternalCertificate(tenantSlug, dto);
   }
 
-  @Public()
   @Get('applications/:id/certificate')
   async getCertificate(
     @TenantSlug() tenantSlug: string,

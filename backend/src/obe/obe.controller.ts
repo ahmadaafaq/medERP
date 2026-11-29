@@ -9,7 +9,6 @@ import { Public } from '../common/decorators/public.decorator';
 
 @ApiTags('OBE — Outcome Based Education')
 @ApiBearerAuth()
-@Public()
 @Controller('obe')
 export class ObeController {
   constructor(private readonly obeService: ObeService) {}

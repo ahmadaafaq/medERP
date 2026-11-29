@@ -32,7 +32,6 @@ export class MenuRegistryController {
   }
 
   @Post('seed')
-  @Public()
   @HttpCode(HttpStatus.OK)
   async seedMenuRegistry(@Body() dto?: SeedMenuRegistryDto) {
     const result = dto?.items && dto.items.length > 0

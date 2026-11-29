@@ -61,6 +61,19 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
   }
   const [misReportsOpen, setMisReportsOpen] = useState(true);
   const [medicalLogbookOpen, setMedicalLogbookOpen] = useState(true);
+  const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('sidebarCollapsed') === 'true';
+    }
+    return false;
+  });
+
+  const toggleDesktopSidebar = (collapsed: boolean) => {
+    setIsDesktopCollapsed(collapsed);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('sidebarCollapsed', String(collapsed));
+    }
+  };
   const [collegeDisplayName, setCollegeDisplayName] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const stored =
@@ -662,13 +675,29 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
         />
       )}
 
+      {/* ─── DESKTOP OPEN SIDEBAR FLOATING ICON (WHEN COLLAPSED) ───────────── */}
+      {isDesktopCollapsed && (
+        <button
+          type="button"
+          onClick={() => toggleDesktopSidebar(false)}
+          title="Open Sidebar"
+          aria-label="Open sidebar"
+          className="hidden md:flex fixed top-3.5 left-3 z-40 w-9 h-9 rounded-xl bg-white dark:bg-[#0B1120] border border-[#E5E8ED] dark:border-slate-700 shadow-lg text-[#2D2575] dark:text-white hover:bg-[#5B4BFF] hover:text-white hover:border-[#5B4BFF] items-center justify-center transition-all cursor-pointer"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.4" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h10" />
+          </svg>
+        </button>
+      )}
+
       {/* ─── SIDEBAR COMPONENT (DESKTOP FIXED + MOBILE OFF-CANVAS DRAWER) ──── */}
       <aside 
         ref={asideRef}
         className={`
-          fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-white dark:bg-[#0B1120] text-[#11141A] dark:text-slate-100 p-4 h-screen overflow-y-auto flex flex-col justify-between shrink-0 transition-transform duration-300 ease-in-out shadow-2xl border-r border-[#E5E8ED] dark:border-slate-800
+          fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-white dark:bg-[#0B1120] text-[#11141A] dark:text-slate-100 p-4 h-screen overflow-y-auto flex flex-col justify-between shrink-0 transition-all duration-300 ease-in-out shadow-2xl border-r border-[#E5E8ED] dark:border-slate-800
           pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] pl-[calc(1rem+env(safe-area-inset-left))]
-          md:translate-x-0 md:w-64 md:h-screen md:sticky md:top-0 md:z-30 md:shadow-sm md:rounded-r-none md:p-4 md:shrink-0
+          md:translate-x-0 md:h-screen md:sticky md:top-0 md:self-start md:z-30 md:shadow-sm md:rounded-r-none md:shrink-0
+          ${isDesktopCollapsed ? 'md:w-0 md:p-0 md:border-r-0 md:overflow-hidden md:opacity-0 md:pointer-events-none' : 'md:w-64 md:p-4 md:opacity-100'}
           ${isMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
         `}
       >
@@ -702,6 +731,19 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                 </p>
               </div>
             </div>
+
+            {/* Desktop Collapse / Close Button */}
+            <button
+              type="button"
+              onClick={() => toggleDesktopSidebar(true)}
+              className="hidden md:flex p-1.5 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-[#5B4BFF] hover:text-white text-slate-600 dark:text-white/80 transition-all shrink-0 items-center justify-center cursor-pointer"
+              title="Close Sidebar"
+              aria-label="Close sidebar"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.4" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
 
             {/* Mobile Close Button (×) */}
             <button
@@ -777,6 +819,13 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                 </svg>
                 <span>🧹 Tenant Data Cleaner</span>
+              </Link>
+
+              <Link href="/dashboard/superadmin/db-sync" data-active={isLinkActive('/dashboard/superadmin/db-sync') ? 'true' : undefined} className={getLinkClass('/dashboard/superadmin/db-sync')}>
+                <svg className="w-4 h-4 shrink-0 transition-transform group-hover:scale-110 text-emerald-500" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+                <span>🔄 Local ↔ Live DB Sync</span>
               </Link>
 
               <Link href="/owner/theme-studio" data-active={isLinkActive('/owner/theme-studio') ? 'true' : undefined} className={getLinkClass('/owner/theme-studio')}>
@@ -992,7 +1041,7 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                 </Link>
               )}
 
-              {isAllowed('admin_marks') && (
+              {(isAllowed('admin_marks', '/dashboard/admin/assessment-marks') || isAllowed('admin_assessment_marks') || isAllowed('admin_assessment')) && (
                 <Link href="/dashboard/admin/assessment-marks" data-active={isLinkActive('/dashboard/admin/assessment-marks') ? 'true' : undefined} className={getLinkClass('/dashboard/admin/assessment-marks')}>
                   <svg className="w-4 h-4 shrink-0 transition-transform group-hover:scale-110" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />

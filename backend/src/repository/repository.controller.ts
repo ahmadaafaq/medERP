@@ -58,7 +58,6 @@ export class RepositoryController {
     };
   }
 
-  @Public()
   @Post('submit')
   async submitRepository(
     @TenantSlug() tenantSlug: string,
@@ -70,7 +69,6 @@ export class RepositoryController {
     return this.repositoryService.submitRepository(slug, dto, user);
   }
 
-  @Public()
   @Put(':id')
   async updateRepositoryPut(
     @TenantSlug() tenantSlug: string,
@@ -83,7 +81,6 @@ export class RepositoryController {
     return this.repositoryService.updateRepository(slug, id, dto, user);
   }
 
-  @Public()
   @Patch(':id')
   async updateRepositoryPatch(
     @TenantSlug() tenantSlug: string,
@@ -96,7 +93,6 @@ export class RepositoryController {
     return this.repositoryService.updateRepository(slug, id, dto, user);
   }
 
-  @Public()
   @Get('list')
   async listRepositories(
     @TenantSlug() tenantSlug: string,
@@ -124,7 +120,6 @@ export class RepositoryController {
     return this.repositoryService.getFacultyPendingReviewCount(tenantSlug, req.user);
   }
 
-  @Public()
   @Get(':id')
   async getRepositoryById(
     @TenantSlug() tenantSlug: string,
@@ -133,7 +128,6 @@ export class RepositoryController {
     return this.repositoryService.getRepositoryById(tenantSlug, id);
   }
 
-  @Public()
   @Post(':id/review')
   async reviewRepository(
     @TenantSlug() tenantSlug: string,

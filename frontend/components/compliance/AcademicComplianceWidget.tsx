@@ -478,8 +478,8 @@ export default function AcademicComplianceWidget({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 font-bold border-b border-slate-200 dark:border-slate-800">
-                    <th className="py-2.5 px-3">Department &amp; Branch</th>
                     <th className="py-2.5 px-3">Course</th>
+                    <th className="py-2.5 px-3">Department &amp; Branch</th>
                     <th className="py-2.5 px-3">1. CO-PO Matrix</th>
                     <th className="py-2.5 px-3">2. Timetable</th>
                     <th className="py-2.5 px-3">3. Question Bank</th>
@@ -492,12 +492,13 @@ export default function AcademicComplianceWidget({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {data.departments.map(d => (
                     <tr key={d.departmentId} className="hover:bg-indigo-50/20 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="py-2.5 px-3 font-bold text-[#2D2575] dark:text-indigo-300">
+                        <div>{d.courseName}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">#{d.courseCd}</div>
+                      </td>
                       <td className="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">
                         <div>{d.departmentName}</div>
                         <div className="text-[10px] text-slate-400 font-mono">#{d.departmentCode} • HOD: {d.hodName}</div>
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-700 dark:text-slate-300">
-                        {d.courseName}
                       </td>
                       <td className="py-2.5 px-3">
                         <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${d.copo.percentage >= 80 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : d.copo.percentage >= 40 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'}`}>

@@ -99,7 +99,7 @@ function resolveTenantFromReq(req: NextRequest, bodyOrParamTenant?: string): str
   return '';
 }
 
-async function handleGetBranch(colgcd?: string, coursecd?: string, tenantSlug?: string) {
+async function handleGetBranch(colgcd?: string, coursecd?: string, tenantSlug?: string, authHeader?: string) {
   const cd = String(colgcd || '1').trim();
   const crs = String(coursecd || '').trim();
 
@@ -157,7 +157,10 @@ async function handleGetBranch(colgcd?: string, coursecd?: string, tenantSlug?: 
   try {
     const res = await fetch(`${getBackendApiUrl()}/college-master/branches?tenant=${encodeURIComponent(targetSlug)}${crs ? `&course_cd=${encodeURIComponent(crs)}` : ''}`, {
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
     });
     if (res.ok) {
       const json = await res.json();
@@ -244,7 +247,8 @@ export async function POST(req: NextRequest) {
     const colgcd = String(body.colgcd || body.colg_cd || '').trim();
     const coursecd = String(body.coursecd || body.course_cd || '').trim();
     const tenant = resolveTenantFromReq(req, String(body.tenant || body.tenantSlug || '').trim());
-    return handleGetBranch(colgcd, coursecd, tenant);
+    const authHeader = req.headers.get('authorization') || (req.cookies.get('auth_token')?.value ? `Bearer ${req.cookies.get('auth_token')?.value}` : '');
+    return handleGetBranch(colgcd, coursecd, tenant, authHeader);
   } catch (error: any) {
     console.error('[API /api/srms/branches] Error in POST:', error);
     return NextResponse.json([]);
@@ -257,7 +261,8 @@ export async function GET(req: NextRequest) {
     const colgcd = String(searchParams.get('colgcd') || searchParams.get('colg_cd') || '').trim();
     const coursecd = String(searchParams.get('coursecd') || searchParams.get('course_cd') || searchParams.get('course') || '').trim();
     const tenant = resolveTenantFromReq(req, String(searchParams.get('tenant') || searchParams.get('tenantSlug') || '').trim());
-    return handleGetBranch(colgcd, coursecd, tenant);
+    const authHeader = req.headers.get('authorization') || (req.cookies.get('auth_token')?.value ? `Bearer ${req.cookies.get('auth_token')?.value}` : '');
+    return handleGetBranch(colgcd, coursecd, tenant, authHeader);
   } catch (error: any) {
     console.error('[API /api/srms/branches] Error in GET:', error);
     return NextResponse.json([]);

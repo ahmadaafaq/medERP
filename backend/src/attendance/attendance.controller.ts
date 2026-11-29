@@ -252,7 +252,6 @@ export class AttendanceController {
   }
 
   // ─── SRMS Portal Proxy Routes ──────────────────────────────────────────────
-  @Public()
   @Get('portal/semesters')
   @ApiOperation({ summary: 'Get Portal Semesters for Course, Branch, and Batch' })
   getPortalSemesters(
@@ -265,7 +264,6 @@ export class AttendanceController {
     return this.attendanceService.getPortalSemesters(tenantSlug, { colgcd, coursecd, ddl_branch, ddl_batch });
   }
 
-  @Public()
   @Get('portal/subject-summary')
   @ApiOperation({ summary: 'Get Subject-wise attendance summary for a student' })
   getPortalSubjectSummary(
@@ -275,7 +273,6 @@ export class AttendanceController {
     return this.attendanceService.getPortalSubjectSummary(tenantSlug, query);
   }
 
-  @Public()
   @Get('portal/lecture-details')
   @ApiOperation({ summary: 'Get Lecture-by-lecture attendance details for a student and subject' })
   getPortalLectureDetails(
@@ -285,7 +282,6 @@ export class AttendanceController {
     return this.attendanceService.getPortalLectureDetails(tenantSlug, query);
   }
 
-  @Public()
   @Get('portal/section-matrix')
   @ApiOperation({ summary: 'Get Section-wise multi-subject attendance matrix for full student batch roster' })
   getSectionAttendanceMatrix(
@@ -306,7 +302,6 @@ export class AttendanceController {
   }
 
   // ─── EXCEL ATTENDANCE FORMAT PREVIEW, TEMPLATE DOWNLOAD & UPLOAD ──────────
-  @Public()
   @Get('excel-preview')
   @ApiOperation({ summary: 'Preview students & subjects matrix for Excel attendance template' })
   async getExcelAttendancePreview(
@@ -317,7 +312,6 @@ export class AttendanceController {
     return this.attendanceService.getExcelAttendancePreview(slug, query);
   }
 
-  @Public()
   @Get('excel-template')
   @ApiOperation({ summary: 'Download Excel attendance format matching FORMAT_ATTENDANCE_MDIS.xlsx' })
   async downloadExcelAttendanceTemplate(
@@ -332,7 +326,6 @@ export class AttendanceController {
     return res.send(buffer);
   }
 
-  @Public()
   @Post('excel-upload')
   @ApiOperation({ summary: 'Upload filled Excel attendance (LH & LA) and sync into attendance_sessions & attendance_records' })
   async uploadExcelAttendance(

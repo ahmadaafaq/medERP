@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
+import MarksExcelModal from '../../../../components/examination/MarksExcelModal';
 
 interface SubQuestion {
   id: string;
@@ -104,6 +105,7 @@ export default function ClerkAssessmentMasterPage() {
 
   // Clerk Context Profile State
   const [clerkDeptName, setClerkDeptName] = useState<string>('Department of Physiology');
+  const [showMarksExcelModal, setShowMarksExcelModal] = useState(false);
 
   // All master data from Admin-Master & College-Master APIs
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -757,7 +759,16 @@ export default function ClerkAssessmentMasterPage() {
               <p className="text-xs text-slate-400">CBME Competency-Based Question Bank &amp; Examination Setup Portal</p>
             </div>
 
-            <div className="flex items-center gap-1.5 p-1 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowMarksExcelModal(true)}
+                className="px-4 py-2 rounded-xl bg-[#00C48C] hover:bg-[#00b07d] text-white text-xs font-black shadow-md shadow-emerald-500/25 flex items-center gap-1.5 transition-all cursor-pointer"
+              >
+                <span>📊</span>
+                <span>Excel Mark Evaluation</span>
+              </button>
+              <div className="flex items-center gap-1.5 p-1 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
               <button
                 onClick={() => setActiveTab('bank')}
                 className={`px-4 py-2 rounded-lg transition-all ${
@@ -790,6 +801,7 @@ export default function ClerkAssessmentMasterPage() {
               >
                 3. Publish
               </button>
+            </div>
             </div>
           </div>
 
@@ -1893,6 +1905,10 @@ export default function ClerkAssessmentMasterPage() {
 
         </main>
       </div>
+      <MarksExcelModal
+        isOpen={showMarksExcelModal}
+        onClose={() => setShowMarksExcelModal(false)}
+      />
     </div>
   );
 }
