@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import * as bcrypt from 'bcrypt';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import * as XLSX from 'xlsx';
 import {
@@ -462,12 +463,13 @@ export class StudentMasterService {
         }
       }
 
-      // 2. Create matching user record in users table for student login
+      // 2. Create matching user record in users table for student login (default password = registration/roll number)
       const studentEmail = dto.emailAddress?.trim() || `${regNo.toLowerCase()}@${slug}.mederp.app`;
-      const defaultHash = '$2b$12$eImiTXuWVxfM37uY4JANjO5e.eZ.W8h8W/2i.tE8v9jX.'; // Hash for Password@123 / regNo
+      const initialPassword = String(regNo || dto.rollNo || '').trim() || 'Student@123';
+      const defaultHash = await bcrypt.hash(initialPassword, 12);
       const userRows = await runner.query(
         `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
-         VALUES ($1, $2, 'STUDENT', true, false)
+         VALUES ($1, $2, 'STUDENT', true, true)
          ON CONFLICT (email) DO UPDATE SET is_active = true
          RETURNING id`,
         [studentEmail.toLowerCase(), defaultHash],
@@ -1773,12 +1775,13 @@ export class StudentMasterService {
         }
 
         const studentEmail = email || `${regNo.toLowerCase()}@${slug}.mederp.app`;
-        const defaultHash = '$2b$12$eImiTXuWVxfM37uY4JANjO5e.eZ.W8h8W/2i.tE8v9jX.'; // Default Password@123
+        const initialPassword = String(regNo || rollNo || '').trim() || 'Student@123';
+        const defaultHash = await bcrypt.hash(initialPassword, 12);
 
-        // Upsert User
+        // Upsert User (default password = registration/roll number)
         const userRows = await runner.query(
           `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
-           VALUES ($1, $2, 'STUDENT', true, false)
+           VALUES ($1, $2, 'STUDENT', true, true)
            ON CONFLICT (email) DO UPDATE SET is_active = true
            RETURNING id`,
           [studentEmail, defaultHash],

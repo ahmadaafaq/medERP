@@ -124,6 +124,21 @@ export default function ClerkDashboardPage() {
             </Link>
 
             <Link
+              href="/dashboard/clerk/marks-report"
+              className="p-5 rounded-2xl bg-white dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 hover:border-[#00C48C]/50 transition-all group shadow-sm hover:shadow-lg space-y-3"
+            >
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-[#00C48C] group-hover:bg-[#00C48C] group-hover:text-white flex items-center justify-center transition-all">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+              </div>
+              <div>
+                <h3 className="font-extrabold text-sm text-[#1B1E28] dark:text-white group-hover:text-[#00C48C] transition-colors">Marks Evaluation Report</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">View &amp; export fed UT, MID, PREU &amp; EXTU marks ledger.</p>
+              </div>
+            </Link>
+
+            <Link
               href="/dashboard/clerk/subject-linker"
               className="p-5 rounded-2xl bg-white dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 hover:border-emerald-500/50 transition-all group shadow-sm hover:shadow-lg space-y-3"
             >

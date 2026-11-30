@@ -25,7 +25,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     if (isPublic) {
       const request = context.switchToHttp().getRequest();
       const authHeader = request.headers?.authorization;
-      if (!authHeader) {
+      const cookieHeader = String(request.headers?.cookie || '');
+      const hasAuthCookie = Boolean(request.cookies?.auth_token) || cookieHeader.includes('auth_token=');
+      if (!authHeader && !hasAuthCookie) {
         return true;
       }
       try {

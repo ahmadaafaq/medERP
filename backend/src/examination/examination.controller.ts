@@ -10,6 +10,8 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { Tenant } from '../common/decorators/tenant.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
+import { UserRole } from '../common/enums/role.enum';
 
 @Controller('exams')
 @UseGuards(JwtAuthGuard)
@@ -542,5 +544,125 @@ export class ExaminationController {
   ) {
     const slug = body?.tenant || tenantSlug;
     return this.examinationService.uploadExcelMarks(slug, body, user);
+  }
+
+  @Get('excel-marks-report')
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+    UserRole.CLERK,
+    UserRole.HOD,
+    UserRole.DQAC,
+    UserRole.FACULTY,
+    UserRole.STUDENT,
+  )
+  async getExcelMarksReport(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req?: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    return this.examinationService.getExcelMarksReport(slug, query, activeUser);
+  }
+
+  @Get('excel-marks-report/export')
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+    UserRole.CLERK,
+    UserRole.HOD,
+    UserRole.DQAC,
+    UserRole.FACULTY,
+    UserRole.STUDENT,
+  )
+  async exportExcelMarksReport(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req: any,
+    @Res() res: Response,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    const { buffer, filename } = await this.examinationService.exportExcelMarksReport(slug, query, activeUser);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(buffer);
+  }
+
+  @Get('toppers-analytics')
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+    UserRole.CLERK,
+    UserRole.HOD,
+    UserRole.DQAC,
+    UserRole.FACULTY,
+  )
+  async getToppersAnalytics(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req?: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    return this.examinationService.getToppersAnalytics(slug, query, activeUser);
+  }
+
+  @Get('hod-analytics')
+  @Roles(
+    UserRole.HOD,
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+    UserRole.DQAC,
+  )
+  async getHodDashboardAnalytics(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req?: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    return this.examinationService.getHodDashboardAnalytics(slug, query, activeUser);
+  }
+
+  @Get('faculty-analytics')
+  @Roles(
+    UserRole.FACULTY,
+    UserRole.HOD,
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+    UserRole.DQAC,
+  )
+  async getFacultyDashboardAnalytics(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req?: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    return this.examinationService.getFacultyDashboardAnalytics(slug, query, activeUser);
+  }
+
+  @Get('student-analytics')
+  @Roles(
+    UserRole.STUDENT,
+    UserRole.SUPER_ADMIN,
+    UserRole.COLLEGE_ADMIN,
+  )
+  async getStudentDashboardAnalytics(
+    @Tenant() tenantSlug: string,
+    @Query() query: any,
+    @CurrentUser() user: any,
+    @Req() req?: any,
+  ) {
+    const slug = query.tenant || tenantSlug;
+    const activeUser = this.extractUserFromReq(req, user);
+    return this.examinationService.getStudentDashboardAnalytics(slug, query, activeUser);
   }
 }

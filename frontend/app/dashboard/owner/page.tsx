@@ -580,9 +580,14 @@ function OwnerDashboardContent() {
       if (!res.ok && typeof window !== 'undefined') {
         const backendBase = process.env.NEXT_PUBLIC_API_URL || `${window.location.protocol}//${window.location.hostname}:8081/api/v1`;
         try {
+          const fallbackToken = localStorage.getItem('token') || localStorage.getItem('accessToken');
           const directRes = await fetch(`${backendBase}/firms/${selectedFirmId}/role-permissions`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(fallbackToken ? { Authorization: `Bearer ${fallbackToken}` } : {}),
+            },
             body: JSON.stringify(payload),
           });
           if (directRes.ok) {
@@ -1142,7 +1147,19 @@ function OwnerDashboardContent() {
             </div>
 
             {/* Quick Actions */}
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <Link
+                href="/dashboard/superadmin/db-sync"
+                className="px-4 py-2 bg-[#00C48C] hover:bg-[#00b07d] text-[#0F172A] font-black text-xs rounded-full shadow-md shadow-emerald-500/20 transition-all flex items-center gap-1.5"
+              >
+                <span>🔄 Local ↔ Live DB Sync</span>
+              </Link>
+              <Link
+                href="/dashboard/superadmin/clean-data"
+                className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs rounded-full transition-all flex items-center gap-1.5"
+              >
+                <span>🧹 Data Cleaner</span>
+              </Link>
               <Link
                 href="/dashboard/superadmin/firms/register"
                 className="px-4 py-2 bg-[#5B4BFF] hover:bg-[#4838DF] text-white font-bold text-xs rounded-full shadow-md shadow-indigo-500/20 transition-all flex items-center gap-2"

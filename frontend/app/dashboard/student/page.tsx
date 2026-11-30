@@ -12,6 +12,7 @@ import AttendanceWidget from '../../../components/AttendanceWidget';
 import NoticeDashboardWidget from '../../../components/notices/NoticeDashboardWidget';
 import ChatDashboardWidget from '../../../components/chat/ChatDashboardWidget';
 import IncubationCarousel from '../../../components/incubation/IncubationCarousel';
+import StudentPerformanceAnalytics from '../../../components/student/StudentPerformanceAnalytics';
 
 import {
   Sparkles,
@@ -245,6 +246,7 @@ export default function StudentDashboard() {
         attendanceResult,
         papersResult,
         examResultsResult,
+        bulkMarksResult,
         timetableResult,
         internshipsResult,
         incubationResult,
@@ -271,6 +273,11 @@ export default function StudentDashboard() {
 
         // 2c. Student Results Ledger (Internal Assessment & Examination Scores)
         fetch(`${API_BASE}/exams/student/${encodeURIComponent(targetReg)}?tenant=${slug}`, { headers })
+          .then((res) => (res.ok ? res.json() : null))
+          .catch(() => null),
+
+        // 2c-bis. Student Fed Marks (UT / MID / PREU / EXTU)
+        fetch(`${API_BASE}/exams/excel-marks-report?tenant=${encodeURIComponent(slug)}`, { headers, credentials: 'include' })
           .then((res) => (res.ok ? res.json() : null))
           .catch(() => null),
 
@@ -352,13 +359,34 @@ export default function StudentDashboard() {
         setUpcomingExamsCount(0);
       }
 
-      // Apply Exam Results Ledger
-      if (examResultsResult.status === 'fulfilled' && examResultsResult.value) {
-        const list = examResultsResult.value.data !== undefined ? examResultsResult.value.data : examResultsResult.value;
-        setExamResults(Array.isArray(list) ? list : []);
-      } else {
-        setExamResults([]);
+      // Apply Exam Results Ledger (combine online paper evaluations + fed UT/MID/PREU/EXTU marks)
+      const paperList =
+        examResultsResult.status === 'fulfilled' && examResultsResult.value
+          ? (examResultsResult.value.data !== undefined ? examResultsResult.value.data : examResultsResult.value)
+          : [];
+      const mergedExamResults: any[] = Array.isArray(paperList) ? [...paperList] : [];
+
+      if (bulkMarksResult.status === 'fulfilled' && bulkMarksResult.value) {
+        const bulkPayload = bulkMarksResult.value.data !== undefined ? bulkMarksResult.value.data : bulkMarksResult.value;
+        const bulkSubjects = Array.isArray(bulkPayload?.studentSubjects) ? bulkPayload.studentSubjects : [];
+        for (const subj of bulkSubjects) {
+          for (const [examType, rec] of Object.entries<any>(subj.exams || {})) {
+            const obt = Number(rec?.obt ?? 0);
+            const tot = Number(rec?.total ?? 0);
+            if (tot <= 0) continue;
+            mergedExamResults.push({
+              id: `bulk-${subj.subject_id}-${examType}-${subj.sem_cd}`,
+              paper_code: `${subj.subject_code}-${examType}`,
+              paper_name: `${subj.subject_name} (${examType})`,
+              subject_name: subj.subject_name,
+              marks_obtained: obt,
+              max_marks: tot,
+              is_pass: (obt / tot) * 100 >= 40,
+            });
+          }
+        }
       }
+      setExamResults(mergedExamResults);
 
       // Apply Timetable Schedule
       let rawSlots: any[] = [];
@@ -958,7 +986,7 @@ export default function StudentDashboard() {
 
               return (
                 <Link
-                  href="/dashboard/student/reports/theory-result"
+                  href="/dashboard/student/marks"
                   className="p-5 rounded-[22px] bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 shadow-soft hover:shadow-md transition-all duration-200 block group"
                 >
                   <div className="flex items-center justify-between">
@@ -1021,7 +1049,7 @@ export default function StudentDashboard() {
 
                   <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                     <span className="text-[11px] font-bold text-[#F36C21] group-hover:translate-x-1 inline-block transition-transform">
-                      View Theory Results →
+                      View Marks Report →
                     </span>
                     <span className="text-[9.5px] font-mono text-slate-400 font-bold">
                       {examResults.length} {examResults.length === 1 ? 'Subject' : 'Subjects'}
@@ -1110,6 +1138,11 @@ export default function StudentDashboard() {
             <NoticeDashboardWidget role="student" />
             <RecentLessonsWidget role="STUDENT" studentInfo={studentInfo} />
           </div>
+
+          {/* Personal Academic, Course Topper & Attendance Analytics */}
+          <StudentPerformanceAnalytics
+            liveAttendancePct={attendanceStats.percentage > 0 ? attendanceStats.percentage : null}
+          />
 
           <div className="grid grid-cols-1 gap-6">
             <AttendanceWidget

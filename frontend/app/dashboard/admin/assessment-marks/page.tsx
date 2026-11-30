@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import { useRolePermissions } from '../../../../lib/useRolePermissions';
@@ -1102,6 +1103,14 @@ export default function AdminAssessmentMarksPage() {
             </div>
 
             <div className="flex items-center gap-2.5 flex-wrap shrink-0 relative z-10">
+              <Link
+                href="/dashboard/admin/reports/marks-report"
+                className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-black border border-white/20 flex items-center gap-2 transition-all whitespace-nowrap"
+              >
+                <span>📋</span>
+                <span>View Marks Report</span>
+              </Link>
+
               <button
                 type="button"
                 onClick={() => setShowMarksExcelModal(true)}

@@ -10,6 +10,8 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Public } from '../common/decorators/public.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
+import { UserRole } from '../common/enums/role.enum';
 
 @ApiTags('Health')
 @Controller('health')
@@ -22,7 +24,7 @@ export class HealthController {
     @InjectDataSource() private dataSource: DataSource,
   ) {}
 
-  @Public()
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
   @Get()
   @HealthCheck()
   check() {

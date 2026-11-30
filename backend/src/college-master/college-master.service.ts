@@ -4,6 +4,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as https from 'https';
+import { getPortalTlsAgent } from '../srms/srms-http.client';
 import * as bcrypt from 'bcrypt';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import {
@@ -72,43 +73,42 @@ const FALLBACK_SRMS_COLLEGES = [
 ];
 
 /**
- * SRMS portal (myportal.srms.ac.in) uses an expired SSL certificate.
- * srmsFetch() wraps the Node global fetch with an https.Agent that
- * bypasses certificate expiry for this specific external host only.
+ * Uses standard TLS verification via getPortalTlsAgent() (supports optional PORTAL_CA_CERT_PATH).
  */
-const _srmsAgent = new https.Agent({ rejectUnauthorized: false });
 async function srmsFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(url, { ...init, ...((_srmsAgent as any) ? { dispatcher: undefined } : {}), } as any).catch(() => {
-    // Fallback: use node https module directly to handle expired cert
-    return new Promise<Response>((resolve, reject) => {
-      const urlObj = new URL(url);
-      const postData = (init.body as string) || '';
-      const options = {
-        hostname: urlObj.hostname,
-        port: 443,
-        path: urlObj.pathname + urlObj.search,
-        method: (init.method || 'POST').toUpperCase(),
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(postData),
-          ...((init.headers as Record<string, string>) || {}),
-        },
-        rejectUnauthorized: false,
-      };
-      const req = https.request(options, (res) => {
-        let data = '';
-        res.on('data', (chunk) => (data += chunk));
-        res.on('end', () => {
-          resolve(new Response(data, {
-            status: res.statusCode || 200,
-            headers: res.headers as any,
-          }));
-        });
+  return new Promise<Response>((resolve, reject) => {
+    const urlObj = new URL(url);
+    const postData = (init.body as string) || '';
+    const options: https.RequestOptions = {
+      hostname: urlObj.hostname,
+      port: 443,
+      path: urlObj.pathname + urlObj.search,
+      method: (init.method || 'POST').toUpperCase(),
+      agent: getPortalTlsAgent(),
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData),
+        ...((init.headers as Record<string, string>) || {}),
+      },
+      timeout: 20000,
+    };
+    const req = https.request(options, (res) => {
+      let data = '';
+      res.on('data', (chunk) => (data += chunk));
+      res.on('end', () => {
+        resolve(new Response(data, {
+          status: res.statusCode || 200,
+          headers: res.headers as any,
+        }));
       });
-      req.on('error', reject);
-      if (postData) req.write(postData);
-      req.end();
     });
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('SRMS request timed out'));
+    });
+    if (postData) req.write(postData);
+    req.end();
   });
 }
 

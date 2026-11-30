@@ -3,10 +3,10 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 async function main() {
-  const host = process.env.DB_HOST || '100.63.22.73';
-  const port = parseInt(process.env.DB_PORT || '5433', 10);
-  const username = process.env.DB_USER || 'unicampus';
-  const password = process.env.DB_PASSWORD || process.env.DB_PASS || 'unicampus_dev@qsd!3ous';
+  const host = process.env.DB_HOST || '127.0.0.1';
+  const port = parseInt(process.env.DB_PORT || '5432', 10);
+  const username = process.env.DB_USER || 'postgres';
+  const password = process.env.DB_PASSWORD || process.env.DB_PASS || '';
   const database = process.env.DB_DATABASE || process.env.DB_NAME || 'unicampus_erp';
 
   console.log(`Connecting to Postgres at ${host}:${port}/${database}...`);

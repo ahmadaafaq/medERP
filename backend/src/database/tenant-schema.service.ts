@@ -3392,7 +3392,7 @@ export class TenantSchemaService implements OnApplicationBootstrap {
     await runner.query(`DO $$ BEGIN CREATE UNIQUE INDEX IF NOT EXISTS "uq_${schema.replace(/[^a-zA-Z0-9]/g, '_')}_users_email" ON "${schema}".users (email); EXCEPTION WHEN OTHERS THEN NULL; END $$;`).catch(() => { });
     await runner.query(`DO $$ BEGIN CREATE UNIQUE INDEX IF NOT EXISTS "uq_${schema.replace(/[^a-zA-Z0-9]/g, '_')}_fac_emp_id" ON "${schema}".faculty (emp_id); EXCEPTION WHEN OTHERS THEN NULL; END $$;`).catch(() => { });
 
-    const defaultPasswordHash = '$2b$12$eImiTXuWVxfM37uY4JANjO5e.eZ.W8h8W/2i.tE8v9jX.'; // Default password hash for 'Password@123' / 'admin@123' / '1234'
+    const defaultPasswordHash = await bcrypt.hash('Password@123', 10);
 
     // 1. College Admin (admin / admin@123)
     await runner.query(`

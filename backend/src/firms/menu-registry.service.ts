@@ -203,6 +203,7 @@ export class MenuRegistryService implements OnModuleInit {
       { role: MenuRole.ADMIN, menu_key: 'admin_reports_attendance', menu_label: 'Attendance Report', route_path: '/dashboard/admin/attendance-reports', parent_menu_key: 'admin_reports', sort_order: 181, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.ADMIN, menu_key: 'admin_reports_theory_result', menu_label: 'Theory Result', route_path: '/dashboard/admin/reports/theory-result', parent_menu_key: 'admin_reports', sort_order: 182, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.ADMIN, menu_key: 'admin_reports_logbook', menu_label: 'Academic Portfolio (Logbook)', route_path: '/dashboard/admin/reports/logbook', parent_menu_key: 'admin_reports', sort_order: 183, applicable_firm_mode: ApplicableFirmMode.BOTH },
+      { role: MenuRole.ADMIN, menu_key: 'admin_reports_marks', menu_label: 'Exam Marks Report (UT/MID)', route_path: '/dashboard/admin/reports/marks-report', parent_menu_key: 'admin_reports', sort_order: 184, applicable_firm_mode: ApplicableFirmMode.BOTH },
 
       // ═══════════════════════════ FACULTY ═══════════════════════════
       { role: MenuRole.FACULTY, menu_key: 'faculty_overview', menu_label: 'Teaching Dashboard', route_path: '/dashboard/faculty', sort_order: 10, applicable_firm_mode: ApplicableFirmMode.BOTH },
@@ -239,6 +240,7 @@ export class MenuRegistryService implements OnModuleInit {
       { role: MenuRole.FACULTY, menu_key: 'faculty_reports_attendance', menu_label: 'Attendance Report', route_path: '/dashboard/faculty/reports/attendance', parent_menu_key: 'faculty_reports', sort_order: 181, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.FACULTY, menu_key: 'faculty_reports_theory_result', menu_label: 'Theory Result', route_path: '/dashboard/faculty/reports/theory-result', parent_menu_key: 'faculty_reports', sort_order: 182, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.FACULTY, menu_key: 'faculty_reports_logbook', menu_label: 'Academic Portfolio (Logbook)', route_path: '/dashboard/faculty/reports/logbook', sort_order: 183, applicable_firm_mode: ApplicableFirmMode.BOTH },
+      { role: MenuRole.FACULTY, menu_key: 'faculty_reports_marks', menu_label: 'Exam Marks Report (UT/MID)', route_path: '/dashboard/faculty/reports/marks-report', parent_menu_key: 'faculty_reports', sort_order: 184, applicable_firm_mode: ApplicableFirmMode.BOTH },
 
       // ═══════════════════════════ HOD ═══════════════════════════
       { role: MenuRole.HOD, menu_key: 'hod_overview', menu_label: 'HOD Department Console', route_path: '/dashboard/hod', sort_order: 10, applicable_firm_mode: ApplicableFirmMode.BOTH },
@@ -254,6 +256,7 @@ export class MenuRegistryService implements OnModuleInit {
       { role: MenuRole.HOD, menu_key: 'hod_reports_attendance', menu_label: 'Dept Attendance Report', route_path: '/dashboard/faculty/reports/attendance', parent_menu_key: 'hod_faculty_reports', sort_order: 101, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.HOD, menu_key: 'hod_reports_theory_result', menu_label: 'Dept Theory Result', route_path: '/dashboard/faculty/reports/theory-result', parent_menu_key: 'hod_faculty_reports', sort_order: 102, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.HOD, menu_key: 'hod_reports_logbook', menu_label: 'Dept Academic Portfolio (Logbook)', route_path: '/dashboard/faculty/reports/logbook', parent_menu_key: 'hod_faculty_reports', sort_order: 103, applicable_firm_mode: ApplicableFirmMode.BOTH },
+      { role: MenuRole.HOD, menu_key: 'hod_reports_marks', menu_label: 'Dept Exam Marks Report', route_path: '/dashboard/hod/marks-report', parent_menu_key: 'hod_faculty_reports', sort_order: 104, applicable_firm_mode: ApplicableFirmMode.BOTH },
 
       // ═══════════════════════════ DQAC ═══════════════════════════
       { role: MenuRole.DQAC, menu_key: 'dqac_overview', menu_label: 'DQAC Quality Dashboard', route_path: '/dashboard/dqac', sort_order: 10, applicable_firm_mode: ApplicableFirmMode.BOTH },
@@ -290,6 +293,7 @@ export class MenuRegistryService implements OnModuleInit {
       { role: MenuRole.CLERK, menu_key: 'clerk_attendance', menu_label: 'Attendance Portal Sync', route_path: '/dashboard/clerk/attendance', sort_order: 20, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.CLERK, menu_key: 'clerk_biometric', menu_label: 'Attendance — Bio-Metric/CCTV', route_path: '/dashboard/clerk/attendance-biometric', sort_order: 30, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.CLERK, menu_key: 'clerk_assessment', menu_label: 'Assessment & Marks Entry', route_path: '/dashboard/clerk/assessment', sort_order: 40, applicable_firm_mode: ApplicableFirmMode.BOTH },
+      { role: MenuRole.CLERK, menu_key: 'clerk_marks_report', menu_label: 'Assessment Marks Report', route_path: '/dashboard/clerk/marks-report', sort_order: 41, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.CLERK, menu_key: 'clerk_qp_designer', menu_label: 'Question Paper Designer', route_path: '/dashboard/clerk/qp-designer', sort_order: 42, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.CLERK, menu_key: 'clerk_timetable_designer', menu_label: 'Timetable Designer', route_path: '/dashboard/clerk/timetable-designer', sort_order: 45, applicable_firm_mode: ApplicableFirmMode.BOTH },
       { role: MenuRole.CLERK, menu_key: 'clerk_subject_linker', menu_label: 'Course & Subject Linker', route_path: '/dashboard/clerk/subject-linker', sort_order: 48, applicable_firm_mode: ApplicableFirmMode.BOTH },
@@ -491,6 +495,31 @@ export class MenuRegistryService implements OnModuleInit {
         )
       ON CONFLICT (firm_id, role, menu_key) DO NOTHING;
     `).catch(() => {});
+
+    // Auto-grant Exam Marks Report (UT/MID/PREU/EXTU) menu permissions where parent report/assessment permissions already exist
+    const marksPermBackfills: Array<[string, string, string[]]> = [
+      ['ADMIN', 'admin_reports_marks', ['admin_reports', 'admin_reports_theory_result', 'admin_assessment_marks']],
+      ['FACULTY', 'faculty_reports_marks', ['faculty_reports', 'faculty_reports_theory_result', 'faculty_marks']],
+      ['HOD', 'hod_reports_marks', ['hod_faculty_reports', 'hod_reports_theory_result', 'hod_overview']],
+      ['CLERK', 'clerk_marks_report', ['clerk_assessment', 'clerk_overview']],
+      ['STUDENT', 'student_marks', ['student_assessment', 'student_reports_theory_result', 'student_overview']],
+    ];
+    for (const [roleName, targetKey, triggerKeys] of marksPermBackfills) {
+      await this.dataSource.query(
+        `INSERT INTO public.firm_role_permissions (firm_id, role, menu_key, is_enabled, created_at, updated_at)
+         SELECT DISTINCT p.firm_id, $1, $2, true, NOW(), NOW()
+         FROM public.firm_role_permissions p
+         WHERE p.role = $1
+           AND p.menu_key = ANY($3::text[])
+           AND p.is_enabled = true
+           AND NOT EXISTS (
+             SELECT 1 FROM public.firm_role_permissions p2
+             WHERE p2.firm_id = p.firm_id AND p2.role = $1 AND p2.menu_key = $2
+           )
+         ON CONFLICT (firm_id, role, menu_key) DO NOTHING`,
+        [roleName, targetKey, triggerKeys],
+      ).catch(() => {});
+    }
 
     this.logger.log(`Upserted and deduplicated ${count} menu items in menu_registry`);
     return { success: true, count };

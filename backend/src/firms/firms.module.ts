@@ -14,9 +14,11 @@ import { TransactionEntity } from '../database/entities/transaction.entity';
 import { MenuRegistryEntity } from '../database/entities/menu-registry.entity';
 import { FirmRolePermissionEntity } from '../database/entities/firm-role-permission.entity';
 import { TenantLicenseGuard } from '../common/guards/tenant-license.guard';
+import { FilesModule } from '../files/files.module';
 
 @Module({
   imports: [
+    FilesModule,
     TypeOrmModule.forFeature([
       FirmEntity,
       LicenseKeyEntity,

@@ -34,6 +34,47 @@ interface SyncReportRow {
   error?: string;
 }
 
+interface SyncSchemaProgress {
+  schema: string;
+  slug: string;
+  status: 'PENDING' | 'BACKING_UP' | 'SYNCING' | 'DONE' | 'ERROR';
+  progressPct: number;
+  tablesTotal: number;
+  tablesSynced: number;
+  rowsSynced: number;
+  currentTable?: string;
+  preSyncBackup?: string;
+  durationMs: number;
+  error?: string;
+}
+
+interface SyncJobState {
+  jobId: string;
+  direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  startedAt: string;
+  finishedAt?: string;
+  totalSchemas: number;
+  completedSchemas: number;
+  overallPct: number;
+  totalRowsSynced: number;
+  error?: string;
+  schemas: SyncSchemaProgress[];
+}
+
+async function safeReadJson(res: Response): Promise<any> {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(
+      raw && raw.trim()
+        ? `Server returned non-JSON (${res.status}): ${raw.trim().slice(0, 140)}`
+        : `Server returned empty/invalid response (${res.status}).`,
+    );
+  }
+}
+
 export default function SuperAdminDbSyncPage() {
   const [liveHost, setLiveHost] = useState('');
   const [livePort, setLivePort] = useState('5432');
@@ -63,12 +104,20 @@ export default function SuperAdminDbSyncPage() {
     schemas?: SchemaStat[];
   } | null>(null);
 
-  const [backupRoot, setBackupRoot] = useState('F:\\AI_DOCKER\\UNICAMPUS_BACKUP_DB');
+  const [backupRoot, setBackupRoot] = useState('/var/backups/mederp');
   const [backupTenants, setBackupTenants] = useState<BackupTenantFolder[]>([]);
   const [selectedTenant, setSelectedTenant] = useState('ALL');
   const [includePublic, setIncludePublic] = useState(true);
   const [syncReport, setSyncReport] = useState<SyncReportRow[]>([]);
+  const [activeJob, setActiveJob] = useState<SyncJobState | null>(null);
+  const pollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    };
+  }, []);
 
   const getHeaders = () => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
@@ -78,8 +127,22 @@ export default function SuperAdminDbSyncPage() {
     };
   };
 
+  const sanitizeHostInput = (raw: string) => {
+    let h = raw.trim();
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(h)) {
+      try {
+        const u = new URL(h);
+        if (u.hostname) return u.hostname;
+      } catch {}
+    }
+    h = h.replace(/^[a-zA-Z]+:\/\//, '').split('/')[0];
+    if (h.includes('@')) h = h.split('@').pop() || h;
+    if (h.includes(':') && !h.startsWith('[')) h = h.split(':')[0];
+    return h.trim();
+  };
+
   const getLiveConfig = () => ({
-    host: liveHost.trim(),
+    host: sanitizeHostInput(liveHost),
     port: parseInt(livePort || '5432', 10) || 5432,
     user: liveUser.trim(),
     password: livePassword,
@@ -109,7 +172,7 @@ export default function SuperAdminDbSyncPage() {
           liveConfig: withLive && liveHost.trim() ? getLiveConfig() : undefined,
         }),
       });
-      const json = await res.json();
+      const json = await safeReadJson(res);
       const data = json?.data ?? json;
       if (!res.ok) throw new Error(data?.message || 'Connection test failed');
       if (data?.backupRoot) setBackupRoot(data.backupRoot);
@@ -148,11 +211,14 @@ export default function SuperAdminDbSyncPage() {
       return;
     }
 
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
     setSyncing(true);
     setFeedback(null);
     setSyncReport([]);
+    setActiveJob(null);
+
     try {
-      const res = await fetch('/api/v1/db-sync/sync', {
+      const startRes = await fetch('/api/v1/db-sync/start-job', {
         method: 'POST',
         headers: getHeaders(),
         body: JSON.stringify({
@@ -162,23 +228,65 @@ export default function SuperAdminDbSyncPage() {
           liveConfig: getLiveConfig(),
         }),
       });
-      const json = await res.json();
-      const data = json?.data ?? json;
-      if (!res.ok || data?.success === false) {
-        throw new Error(data?.message || json?.message || 'Sync failed.');
+      const startJson = await safeReadJson(startRes);
+      const startData = startJson?.data ?? startJson;
+      if (!startRes.ok || startData?.success === false || !startData?.jobId) {
+        throw new Error(startData?.message || startJson?.message || 'Failed to start database sync job.');
       }
-      const rows: SyncReportRow[] = Array.isArray(data?.report) ? data.report : [];
-      setSyncReport(rows);
-      const totalRows = rows.reduce((acc, r) => acc + (r.rowsSynced || 0), 0);
-      setFeedback({
-        type: 'success',
-        text: `${label} completed! ${rows.length} schema(s) processed, ${totalRows.toLocaleString()} row(s) synced. Tenant backups updated in ${backupRoot}.`,
-      });
-      await Promise.all([handleTestConnections(true), loadBackups()]);
+
+      if (startData.job) setActiveJob(startData.job);
+      const jobId: string = startData.jobId;
+
+      const pollOnce = async () => {
+        try {
+          const pollRes = await fetch(`/api/v1/db-sync/job/${encodeURIComponent(jobId)}`, {
+            headers: getHeaders(),
+            cache: 'no-store',
+          });
+          const pollJson = await safeReadJson(pollRes);
+          const pollData = pollJson?.data ?? pollJson;
+          if (!pollRes.ok || !pollData?.job) {
+            throw new Error(pollData?.message || pollJson?.message || 'Failed to read sync job progress.');
+          }
+          const job: SyncJobState = pollData.job;
+          setActiveJob(job);
+
+          if (job.status === 'RUNNING') {
+            pollTimerRef.current = setTimeout(pollOnce, 600);
+            return;
+          }
+
+          const finalRows: SyncReportRow[] = (job.schemas || []).map((s) => ({
+            schema: s.schema,
+            tablesSynced: s.tablesSynced,
+            rowsSynced: s.rowsSynced,
+            preSyncBackup: s.preSyncBackup,
+            durationMs: s.durationMs,
+            error: s.error,
+          }));
+          setSyncReport(finalRows);
+
+          const failedCount = finalRows.filter((r) => r.error).length;
+          if (job.status === 'FAILED') {
+            setFeedback({ type: 'error', text: job.error || 'Sync job failed.' });
+          } else {
+            setFeedback({
+              type: failedCount > 0 ? 'info' : 'success',
+              text: `${label} completed! ${job.completedSchemas}/${job.totalSchemas} schema(s) processed, ${job.totalRowsSynced.toLocaleString()} row(s) synced${failedCount ? ` (${failedCount} schema warning)` : ''}.`,
+            });
+          }
+          setSyncing(false);
+          await Promise.all([handleTestConnections(true), loadBackups()]);
+        } catch (pollErr: any) {
+          setSyncing(false);
+          setFeedback({ type: 'error', text: pollErr?.message || 'Lost sync progress connection.' });
+        }
+      };
+
+      pollTimerRef.current = setTimeout(pollOnce, 500);
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err?.message || 'Database synchronization failed.' });
-    } finally {
       setSyncing(false);
+      setFeedback({ type: 'error', text: err?.message || 'Database synchronization failed.' });
     }
   };
 
@@ -201,7 +309,7 @@ export default function SuperAdminDbSyncPage() {
           liveConfig: source === 'LIVE' ? getLiveConfig() : undefined,
         }),
       });
-      const json = await res.json();
+      const json = await safeReadJson(res);
       const data = json?.data ?? json;
       if (!res.ok) throw new Error(data?.message || json?.message || 'Backup failed.');
       setFeedback({
@@ -237,7 +345,7 @@ export default function SuperAdminDbSyncPage() {
           liveConfig: targetEnv === 'LIVE' ? getLiveConfig() : undefined,
         }),
       });
-      const json = await res.json();
+      const json = await safeReadJson(res);
       const data = json?.data ?? json;
       if (!res.ok || data?.success === false) {
         throw new Error(data?.message || json?.message || 'Restore failed.');
@@ -390,12 +498,15 @@ export default function SuperAdminDbSyncPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Live Server Host / IP</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    Live Server Host / IP <span className="text-[10px] font-normal text-slate-400">(no http://)</span>
+                  </label>
                   <input
                     type="text"
                     value={liveHost}
                     onChange={(e) => setLiveHost(e.target.value)}
-                    placeholder="e.g. 34.236.xxx.xxx or db.yourdomain.com"
+                    onBlur={(e) => setLiveHost(sanitizeHostInput(e.target.value))}
+                    placeholder="e.g. 34.236.xxx.xxx (IP or domain only, no http://)"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold"
                   />
                 </div>
@@ -514,6 +625,138 @@ export default function SuperAdminDbSyncPage() {
                 </button>
               </div>
             </div>
+
+            {activeJob && (
+              <div className="rounded-2xl border border-[#E7EAF3] dark:border-slate-800 bg-[#F6F8FC] dark:bg-slate-950/60 p-4 space-y-4">
+                {/* Overall Progress Header + Bar */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-black text-[#1B1E28] dark:text-white">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-[#5B4BFF] text-white">
+                        {activeJob.direction === 'LOCAL_TO_LIVE' ? 'Local → Live' : 'Live → Local'}
+                      </span>
+                      <span>
+                        Overall Sync Progress ({activeJob.completedSchemas} / {activeJob.totalSchemas} schemas)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 font-bold">
+                      <span className="text-[#00C48C]">{activeJob.totalRowsSynced.toLocaleString()} rows</span>
+                      <span className="text-sm font-black text-[#5B4BFF]">
+                        {activeJob.overallPct}% {activeJob.status === 'COMPLETED' ? '✅' : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        activeJob.status === 'COMPLETED'
+                          ? 'bg-gradient-to-r from-[#00C48C] to-emerald-500'
+                          : activeJob.status === 'FAILED'
+                          ? 'bg-rose-500'
+                          : 'bg-gradient-to-r from-[#5B4BFF] via-[#7867FF] to-[#00C48C]'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(2, activeJob.overallPct))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Per-Tenant Progress List */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pr-1">
+                  {activeJob.schemas.map((s) => {
+                    const isDone = s.status === 'DONE';
+                    const isErr = s.status === 'ERROR';
+                    const isActive = s.status === 'SYNCING' || s.status === 'BACKING_UP';
+                    return (
+                      <div
+                        key={s.schema}
+                        className={`p-3 rounded-xl border transition-all bg-white dark:bg-slate-900 ${
+                          isDone
+                            ? 'border-emerald-300 dark:border-emerald-700/60'
+                            : isActive
+                            ? 'border-[#5B4BFF] ring-1 ring-[#5B4BFF]/30'
+                            : isErr
+                            ? 'border-rose-300 dark:border-rose-700/60'
+                            : 'border-[#E7EAF3] dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isDone ? (
+                              <span
+                                title="100% Synced"
+                                className="w-5 h-5 rounded-full bg-[#00C48C] text-white text-[11px] font-black flex items-center justify-center shrink-0"
+                              >
+                                ✓
+                              </span>
+                            ) : isErr ? (
+                              <span className="w-5 h-5 rounded-full bg-rose-500 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                                !
+                              </span>
+                            ) : isActive ? (
+                              <span className="w-4 h-4 rounded-full border-2 border-[#5B4BFF] border-t-transparent animate-spin shrink-0" />
+                            ) : (
+                              <span className="w-4 h-4 rounded-full bg-slate-200 dark:bg-slate-700 shrink-0" />
+                            )}
+                            <span className="font-mono font-black text-[#1B1E28] dark:text-white truncate">
+                              {s.schema}
+                            </span>
+                          </div>
+
+                          <span
+                            className={`text-[11px] font-black shrink-0 ${
+                              isDone
+                                ? 'text-[#00C48C]'
+                                : isErr
+                                ? 'text-rose-500'
+                                : isActive
+                                ? 'text-[#5B4BFF]'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {isDone
+                              ? '100% ✅'
+                              : isErr
+                              ? 'Error'
+                              : isActive
+                              ? `${s.progressPct}%`
+                              : 'Queued'}
+                          </span>
+                        </div>
+
+                        {/* Individual Tenant Bar */}
+                        <div className="mt-2 w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              isDone
+                                ? 'bg-[#00C48C]'
+                                : isErr
+                                ? 'bg-rose-500'
+                                : 'bg-gradient-to-r from-[#5B4BFF] to-[#7867FF]'
+                            }`}
+                            style={{ width: `${isDone ? 100 : Math.min(100, s.progressPct)}%` }}
+                          />
+                        </div>
+
+                        <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#4E5969] dark:text-slate-400">
+                          <span className="truncate">
+                            {isErr
+                              ? s.error
+                              : isActive && s.currentTable
+                              ? `${s.status === 'BACKING_UP' ? 'Backup' : `Table ${s.tablesSynced}/${s.tablesTotal}`}: ${s.currentTable}`
+                              : isDone
+                              ? `${s.tablesSynced} tables • ${s.rowsSynced.toLocaleString()} rows`
+                              : 'Waiting...'}
+                          </span>
+                          {(isDone || isActive) && (
+                            <span className="font-mono shrink-0 ml-2">{s.durationMs} ms</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {syncReport.length > 0 && (
               <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">

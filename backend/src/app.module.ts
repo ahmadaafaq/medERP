@@ -32,8 +32,11 @@ import { IncubationCellModule } from './incubation-cell/incubation-cell.module';
 import { StudentCredentialsModule } from './student-credentials/student-credentials.module';
 import { ObeModule } from './obe/obe.module';
 import { DbSyncModule } from './db-sync/db-sync.module';
+import { SrmsModule } from './srms/srms.module';
 import { TenantMiddleware } from './common/middleware/tenant.middleware';
+import { LoggerModule } from './common/logger/logger.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { RolesGuard } from './common/guards/roles.guard';
 import { TenantIsolationGuard } from './common/guards/tenant-isolation.guard';
 import { TenantLicenseGuard } from './common/guards/tenant-license.guard';
 import configuration from './config/configuration';
@@ -41,6 +44,7 @@ import { validationSchema } from './config/joi.validation';
 
 @Module({
   imports: [
+    LoggerModule,
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['.env.local', '.env', 'backend/.env', '../.env'],
@@ -78,6 +82,7 @@ import { validationSchema } from './config/joi.validation';
     StudentCredentialsModule,
     ObeModule,
     DbSyncModule,
+    SrmsModule,
   ],
   providers: [
     {
@@ -87,6 +92,10 @@ import { validationSchema } from './config/joi.validation';
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: RolesGuard,
     },
     {
       provide: APP_GUARD,

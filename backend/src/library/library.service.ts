@@ -342,17 +342,24 @@ export class LibraryService {
     userName: string,
     dto: SaveReadingProgressDto,
   ) {
-    const totalPages = Math.max(1, dto.totalPages || 1);
-    const lastPageRead = Math.max(1, dto.lastPageRead || 1);
-    const percentage = dto.percentageRead !== undefined
-      ? Number(dto.percentageRead)
+    const resolvedBookId = dto.bookId || dto.book_id;
+    if (!resolvedBookId) {
+      throw new Error('bookId is required');
+    }
+    const totalPages = Math.max(1, dto.totalPages ?? dto.total_pages ?? 1);
+    const lastPageRead = Math.max(1, dto.lastPageRead ?? dto.last_page_read ?? 1);
+    const pctInput = dto.percentageRead ?? dto.percentage_read;
+    const percentage = pctInput !== undefined
+      ? Number(pctInput)
       : Number(((lastPageRead / totalPages) * 100).toFixed(2));
-    const isCompleted = dto.isCompleted !== undefined
-      ? dto.isCompleted
+    const isCompletedInput = dto.isCompleted ?? dto.is_completed;
+    const isCompleted = isCompletedInput !== undefined
+      ? isCompletedInput
       : lastPageRead >= totalPages;
 
     const bookmarksJson = dto.bookmarks !== undefined ? JSON.stringify(dto.bookmarks) : null;
-    const scrollPosition = dto.scrollPosition !== undefined ? Number(dto.scrollPosition) : null;
+    const scrollInput = dto.scrollPosition ?? dto.scroll_position;
+    const scrollPosition = scrollInput !== undefined ? Number(scrollInput) : null;
 
     const res = await this.tenantSchemaService.queryInTenant(
       tenantSlug,
@@ -383,19 +390,19 @@ export class LibraryService {
         String(userId),
         String(userRole || 'USER'),
         userName || null,
-        String(dto.bookId),
-        dto.bookTitle || null,
-        dto.bookAuthor || null,
-        dto.coverUrl || null,
-        dto.pdfUrl || null,
+        String(resolvedBookId),
+        dto.bookTitle || dto.title || null,
+        dto.bookAuthor || dto.author || null,
+        dto.coverUrl || dto.cover_url || null,
+        dto.pdfUrl || dto.pdf_url || null,
         lastPageRead,
         totalPages,
         percentage,
         isCompleted,
-        dto.readingTimeSeconds || 0,
+        dto.readingTimeSeconds ?? dto.reading_time_seconds ?? 0,
         scrollPosition,
         bookmarksJson,
-        dto.lastLocationDescription || null,
+        dto.lastLocationDescription || dto.last_location_description || null,
       ],
     );
     return res[0];

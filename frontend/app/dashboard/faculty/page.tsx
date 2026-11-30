@@ -13,6 +13,7 @@ import FacultyTopperHustleBoard from '../../../components/faculty/FacultyTopperH
 import IncubationCellCard from '../../../components/incubation/IncubationCellCard';
 import StudentAssessmentMarksCard from '../../../components/dashboard/StudentAssessmentMarksCard';
 import DepartmentTimetableCard from '../../../components/dashboard/DepartmentTimetableCard';
+import FacultyPerformanceAnalytics from '../../../components/faculty/FacultyPerformanceAnalytics';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
 
@@ -799,6 +800,9 @@ export default function FacultyDashboard() {
             <NoticeDashboardWidget role="faculty" />
             <RecentLessonsWidget role="FACULTY" />
           </div>
+
+          {/* Individual Assigned Subjects & Department Marks + Attendance Analytics */}
+          <FacultyPerformanceAnalytics />
 
           {/* Class Attendance Analytics (50%) & Topper Hustle Board (50%) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">

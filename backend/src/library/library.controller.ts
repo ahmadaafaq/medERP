@@ -56,8 +56,14 @@ export class LibraryController {
   async getReadingProgressAll(
     @Tenant() tenantSlug: string,
     @CurrentUser() user: any,
+    @Query('bookId') bookId?: string,
+    @Query('book_id') bookIdSnake?: string,
   ) {
     const userId = user?.sub || user?.id || user?.usr_id || user?.emp_id || 'anonymous';
+    const targetBookId = bookId || bookIdSnake;
+    if (targetBookId) {
+      return this.libraryService.getReadingProgressForBook(tenantSlug, userId, targetBookId);
+    }
     return this.libraryService.getReadingProgressAll(tenantSlug, userId);
   }
 

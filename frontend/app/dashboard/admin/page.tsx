@@ -19,6 +19,7 @@ import StudentAssessmentMarksCard from '../../../components/dashboard/StudentAss
 import DepartmentTimetableCard from '../../../components/dashboard/DepartmentTimetableCard';
 import AdminApprovedQPCard from '../../../components/dashboard/AdminApprovedQPCard';
 import AcademicComplianceWidget from '../../../components/compliance/AcademicComplianceWidget';
+import AdminExamToppersAnalytics from '../../../components/admin/AdminExamToppersAnalytics';
 
 interface CollegeKPIs {
   totalStudents: number;
@@ -937,6 +938,9 @@ export default function AdminDashboard() {
                   </div>
                 </Link>
               </div>
+
+              {/* College & Course Exam Toppers + Graphical Performance Analytics */}
+              <AdminExamToppersAnalytics collegeName={collegeInfo.name.split(',')[0]} />
 
               {/* Real-time Student Attendance Cohort Analysis & Topper Hustle Leaderboard */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">

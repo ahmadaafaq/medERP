@@ -11,12 +11,16 @@ services:
     environment:
       PORT: 8081
       NODE_ENV: production
+      LOG_DIR: /app/logs
+      BACKUP_ROOT_DIR: /var/backups/mederp
     ports:
-      - '8081:8081'
+      - '127.0.0.1:8081:8081'
     volumes:
       - backend_uploads:/app/uploads
+      - backend_logs:/app/logs
+      - backend_backups:/var/backups/mederp
     healthcheck:
-      test: [ 'CMD-SHELL', 'wget -qO- http://127.0.0.1:8081/api/v1/health || exit 1' ]
+      test: [ 'CMD-SHELL', 'wget -qO- http://127.0.0.1:8081/api/v1/health/ping || exit 1' ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -45,7 +49,9 @@ services:
     depends_on:
       - backend
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
 
 volumes:
   backend_uploads:
+  backend_logs:
+  backend_backups:

@@ -23,7 +23,6 @@ export class RolesGuard implements CanActivate {
 
     const { user } = context.switchToHttp().getRequest();
     if (!user) {
-      if (process.env.NODE_ENV === 'development') return true;
       throw new ForbiddenException('Access denied');
     }
 

@@ -26,7 +26,7 @@ export interface MarksSummaryData {
 }
 
 interface StudentAssessmentMarksCardProps {
-  role?: 'admin' | 'faculty' | 'clerk' | string;
+  role?: 'admin' | 'faculty' | 'clerk' | 'hod' | string;
   initialData?: MarksSummaryData;
   collegeName?: string;
   className?: string;
@@ -158,9 +158,18 @@ export default function StudentAssessmentMarksCard({
   const marksEntryHref =
     role === 'clerk'
       ? '/dashboard/clerk/assessment-marks'
-      : role === 'faculty'
+      : role === 'faculty' || role === 'hod'
       ? '/dashboard/faculty/assessment-marks'
       : '/dashboard/admin/assessment-marks';
+
+  const reportHref =
+    role === 'clerk'
+      ? '/dashboard/clerk/marks-report'
+      : role === 'hod'
+      ? '/dashboard/hod/marks-report'
+      : role === 'faculty'
+      ? '/dashboard/faculty/reports/marks-report'
+      : '/dashboard/admin/reports/marks-report';
 
   return (
     <div
@@ -179,6 +188,12 @@ export default function StudentAssessmentMarksCard({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <Link
+            href={reportHref}
+            className="text-xs font-bold text-[#00C48C] hover:underline hidden sm:inline-block"
+          >
+            Report ➔
+          </Link>
           <Link
             href={marksEntryHref}
             className="text-xs font-bold text-[#5B4BFF] dark:text-indigo-400 hover:underline hidden sm:inline-block"

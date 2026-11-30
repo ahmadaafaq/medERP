@@ -84,21 +84,39 @@ export class AnalyticsService {
       }
     }
 
-    // 4. Marks Results (Evaluated student assessment marks from PostgreSQL)
-    const results = await this.ds.query(
-      `SELECT sr.id, sr.marks_obtained, sr.practical_mark, sr.is_pass, sr.eval_status, sr.created_at,
-              s.name as student_name, s.rollno as roll_no,
-              ep.name as paper_name, ep.code as paper_code, COALESCE(ep.max_marks, 100) as max_marks
-       FROM "${schema}".student_results sr
-       LEFT JOIN "${schema}".students s ON s.id::text = sr.student_id::text
-       LEFT JOIN "${schema}".examination_papers ep ON ep.id::text = sr.paper_id::text
-       WHERE sr.eval_status = 'EVALUATED' OR sr.marks_obtained IS NOT NULL
-       ORDER BY sr.created_at DESC
-       LIMIT 10`
-    ).catch((err) => {
-      console.error('[Analytics] Results query error:', err.message);
-      return [];
-    });
+    // 4. Marks Results (Combine evaluated online papers + fed UT/MID/PREU/EXTU exam_marks_bulk records)
+    const [paperResults, bulkMarkResults] = await Promise.all([
+      this.ds.query(
+        `SELECT sr.id, sr.marks_obtained, sr.practical_mark, sr.is_pass, sr.eval_status, sr.created_at,
+                s.name as student_name, s.rollno as roll_no,
+                ep.name as paper_name, ep.code as paper_code, COALESCE(ep.max_marks, 100) as max_marks
+         FROM "${schema}".student_results sr
+         LEFT JOIN "${schema}".students s ON s.id::text = sr.student_id::text
+         LEFT JOIN "${schema}".examination_papers ep ON ep.id::text = sr.paper_id::text
+         WHERE sr.eval_status = 'EVALUATED' OR sr.marks_obtained IS NOT NULL
+         ORDER BY sr.created_at DESC
+         LIMIT 20`,
+      ).catch(() => []),
+      this.ds.query(
+        `SELECT m.id, m.obt_marks as marks_obtained, 0 as practical_mark,
+                CASE WHEN m.total_marks > 0 AND (m.obt_marks / m.total_marks) >= 0.4 THEN true ELSE false END as is_pass,
+                'EVALUATED' as eval_status, m.updated_at as created_at,
+                s.name as student_name, COALESCE(NULLIF(s.rollno, ''), s.registration_no) as roll_no,
+                CONCAT(COALESCE(sub.name, m.subject_code, 'Subject'), ' (', m.exam_type, ')') as paper_name,
+                COALESCE(sub.code, m.subject_code, m.exam_type) as paper_code,
+                COALESCE(m.total_marks, 100) as max_marks
+         FROM "${schema}".exam_marks_bulk m
+         LEFT JOIN "${schema}".students s ON s.id::text = m.student_id::text
+         LEFT JOIN "${schema}".subjects sub ON sub.id::text = m.subject_id::text
+         WHERE m.total_marks > 0
+         ORDER BY m.updated_at DESC
+         LIMIT 50`,
+      ).catch(() => []),
+    ]);
+
+    const results = [...bulkMarkResults, ...paperResults].sort(
+      (a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime(),
+    );
 
     const totalEvaluated = results.length;
     let avgMarks = 0;

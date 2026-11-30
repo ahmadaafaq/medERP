@@ -50,8 +50,12 @@ export class IssueBookDto {
 
 export class SaveReadingProgressDto {
   @IsString()
-  @IsNotEmpty()
-  bookId: string;
+  @IsOptional()
+  bookId?: string;
+
+  @IsString()
+  @IsOptional()
+  book_id?: string;
 
   @IsString()
   @IsOptional()
@@ -59,7 +63,15 @@ export class SaveReadingProgressDto {
 
   @IsString()
   @IsOptional()
+  title?: string;
+
+  @IsString()
+  @IsOptional()
   bookAuthor?: string;
+
+  @IsString()
+  @IsOptional()
+  author?: string;
 
   @IsString()
   @IsOptional()
@@ -67,11 +79,23 @@ export class SaveReadingProgressDto {
 
   @IsString()
   @IsOptional()
+  cover_url?: string;
+
+  @IsString()
+  @IsOptional()
   pdfUrl?: string;
 
+  @IsString()
+  @IsOptional()
+  pdf_url?: string;
+
   @IsNumber()
-  @IsNotEmpty()
-  lastPageRead: number;
+  @IsOptional()
+  lastPageRead?: number;
+
+  @IsNumber()
+  @IsOptional()
+  last_page_read?: number;
 
   @IsNumber()
   @IsOptional()
@@ -79,11 +103,23 @@ export class SaveReadingProgressDto {
 
   @IsNumber()
   @IsOptional()
+  total_pages?: number;
+
+  @IsNumber()
+  @IsOptional()
   percentageRead?: number;
+
+  @IsNumber()
+  @IsOptional()
+  percentage_read?: number;
 
   @IsBoolean()
   @IsOptional()
   isCompleted?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  is_completed?: boolean;
 
   @IsNumber()
   @IsOptional()
@@ -91,7 +127,15 @@ export class SaveReadingProgressDto {
 
   @IsNumber()
   @IsOptional()
+  reading_time_seconds?: number;
+
+  @IsNumber()
+  @IsOptional()
   scrollPosition?: number;
+
+  @IsNumber()
+  @IsOptional()
+  scroll_position?: number;
 
   @IsOptional()
   bookmarks?: any[];
@@ -99,6 +143,26 @@ export class SaveReadingProgressDto {
   @IsString()
   @IsOptional()
   lastLocationDescription?: string;
+
+  @IsString()
+  @IsOptional()
+  last_location_description?: string;
+
+  // Compatibility fields from BookReaderModal (ignored by controller in favor of JWT/tenant)
+  @IsOptional()
+  userId?: string;
+
+  @IsOptional()
+  userRole?: string;
+
+  @IsOptional()
+  userName?: string;
+
+  @IsOptional()
+  tenantSlug?: string;
+
+  @IsOptional()
+  tenant?: string;
 }
 
 export class DigitalBookItemDto {

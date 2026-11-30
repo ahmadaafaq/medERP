@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import MarksExcelModal from '../../../../components/examination/MarksExcelModal';
@@ -760,6 +761,13 @@ export default function ClerkAssessmentMasterPage() {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <Link
+                href="/dashboard/clerk/marks-report"
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-black flex items-center gap-1.5 transition-all"
+              >
+                <span>📋</span>
+                <span>Marks Report</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => setShowMarksExcelModal(true)}
@@ -769,39 +777,39 @@ export default function ClerkAssessmentMasterPage() {
                 <span>Excel Mark Evaluation</span>
               </button>
               <div className="flex items-center gap-1.5 p-1 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-bold shrink-0">
-              <button
-                onClick={() => setActiveTab('bank')}
-                className={`px-4 py-2 rounded-lg transition-all ${
-                  activeTab === 'bank'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                1. Question Bank
-              </button>
+                <button
+                  onClick={() => setActiveTab('bank')}
+                  className={`px-4 py-2 rounded-lg transition-all ${
+                    activeTab === 'bank'
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  1. Question Bank
+                </button>
 
-              <button
-                onClick={() => setActiveTab('design')}
-                className={`px-4 py-2 rounded-lg transition-all ${
-                  activeTab === 'design'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                2. Question Design
-              </button>
+                <button
+                  onClick={() => setActiveTab('design')}
+                  className={`px-4 py-2 rounded-lg transition-all ${
+                    activeTab === 'design'
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  2. Question Design
+                </button>
 
-              <button
-                onClick={() => setActiveTab('publish')}
-                className={`px-4 py-2 rounded-lg transition-all ${
-                  activeTab === 'publish'
-                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                3. Publish
-              </button>
-            </div>
+                <button
+                  onClick={() => setActiveTab('publish')}
+                  className={`px-4 py-2 rounded-lg transition-all ${
+                    activeTab === 'publish'
+                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  3. Publish
+                </button>
+              </div>
             </div>
           </div>
 

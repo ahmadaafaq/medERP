@@ -1,4 +1,4 @@
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
@@ -6,6 +6,8 @@ import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
+import { AppLoggerService } from './common/logger/app-logger.service';
+import { requestTraceMiddleware } from './common/middleware/request-trace.middleware';
 import helmet from 'helmet';
 import { json, urlencoded } from 'express';
 
@@ -15,10 +17,15 @@ try {
 } catch {}
 
 async function bootstrap() {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
+  const appLogger = app.get(AppLoggerService);
+  app.useLogger(appLogger);
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const isProd = process.env.NODE_ENV === 'production';
 
+  app.use(requestTraceMiddleware);
   app.use(json({ limit: '5mb' }));
   app.use(urlencoded({ extended: true, limit: '5mb' }));
 
@@ -55,8 +62,12 @@ async function bootstrap() {
     }),
   );
 
-  app.useGlobalFilters(new GlobalExceptionFilter());
-  app.useGlobalInterceptors(new LoggingInterceptor(), new TransformInterceptor());
+  const reflector = app.get(Reflector);
+  app.useGlobalFilters(new GlobalExceptionFilter(appLogger));
+  app.useGlobalInterceptors(
+    new LoggingInterceptor(appLogger),
+    new TransformInterceptor(reflector),
+  );
 
   if (!isProd) {
     const swaggerConfig = new DocumentBuilder()
@@ -72,6 +83,7 @@ async function bootstrap() {
   const port = process.env.PORT || 3001;
   await app.listen(port, '0.0.0.0');
   logger.log(`🚀 MedERP Backend API running on port ${port} (0.0.0.0)`);
+  logger.log(`📝 Structured API & trace logs directory: ${appLogger.getLogDirectory()}`);
   if (!isProd) {
     logger.log(`📄 Swagger Documentation available at http://localhost:${port}/docs`);
   }

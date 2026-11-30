@@ -5,12 +5,13 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 interface FacultyReportsNavProps {
-  activeReport: 'attendance' | 'logbook' | 'theory';
+  activeReport: 'attendance' | 'logbook' | 'theory' | 'marks';
   role?: 'admin' | 'faculty';
   stats?: {
     attendanceCount?: number | string;
     logbookCount?: number | string;
     theoryCount?: number | string;
+    marksCount?: number | string;
   };
 }
 
@@ -38,12 +39,21 @@ export default function FacultyReportsNav({ activeReport, role, stats }: Faculty
       badge: stats?.theoryCount !== undefined ? `${stats.theoryCount} Evaluated` : 'Assessment',
       accent: 'border-[#F36C21] text-[#F36C21]',
     },
+    {
+      id: 'marks',
+      href: `${base}/marks-report`,
+      title: 'Exam Marks Report (UT/MID)',
+      subtitle: 'Fed UT, Mid-Term, Pre-U & External marks matrix and subject averages',
+      icon: '🏆',
+      badge: stats?.marksCount !== undefined ? `${stats.marksCount} Marks` : 'UT / MID / EXTU',
+      accent: 'border-[#00C48C] text-[#00C48C]',
+    },
   ];
 
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 rounded-[22px] p-2 shadow-soft">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
         {reports.map((r) => {
           const isActive = activeReport === r.id;
           return (

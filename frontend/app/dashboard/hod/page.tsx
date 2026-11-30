@@ -13,6 +13,7 @@ import FacultyTopperHustleBoard from '../../../components/faculty/FacultyTopperH
 import StudentAssessmentMarksCard from '../../../components/dashboard/StudentAssessmentMarksCard';
 import DepartmentTimetableCard from '../../../components/dashboard/DepartmentTimetableCard';
 import AcademicComplianceWidget from '../../../components/compliance/AcademicComplianceWidget';
+import HodCoursePerformanceAnalytics from '../../../components/hod/HodCoursePerformanceAnalytics';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
 
@@ -689,6 +690,7 @@ export default function HODDashboard() {
   }, []);
 
   const quickActions = [
+    { href: '/dashboard/hod/marks-report', icon: '🏆', label: 'Dept Marks Report', desc: 'UT/MID/PREU/EXTU across courses', color: 'indigo' },
     { href: '/dashboard/hod/compliance-report', icon: '📊', label: 'Compliance Report', desc: 'Department audits', color: 'indigo' },
     { href: '/dashboard/hod/qp-approvals', icon: '📋', label: 'QP Approvals', desc: 'Review question papers', color: 'orange' },
     { href: '/dashboard/hod/timetable-approvals', icon: '📅', label: 'Timetable Review', desc: 'Approve schedules', color: 'violet' },
@@ -729,15 +731,18 @@ export default function HODDashboard() {
           {/* Quick Actions */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             {quickActions.map((a) => (
-              <a key={a.href} href={a.href} className="p-4 rounded-[22px] bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 hover:border-[#5B4BFF]/50 hover:shadow-lg transition-all group space-y-2 block">
+              <Link key={a.href} href={a.href} className="p-4 rounded-[22px] bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 hover:border-[#5B4BFF]/50 hover:shadow-lg transition-all group space-y-2 block">
                 <div className="text-2xl">{a.icon}</div>
                 <div>
                   <h3 className="font-extrabold text-sm text-[#1B1E28] dark:text-white group-hover:text-[#5B4BFF] transition-colors">{a.label}</h3>
                   <p className="text-[10px] text-slate-500">{a.desc}</p>
                 </div>
-              </a>
+              </Link>
             ))}
           </div>
+
+          {/* HOD Linked Course-Branch Performance & Attendance Analytics (Overall Comparison + Separate Course View) */}
+          <HodCoursePerformanceAnalytics />
 
           {/* Academic & Operational Compliance Monitoring Widget */}
           <AcademicComplianceWidget role="hod" />
@@ -766,7 +771,7 @@ export default function HODDashboard() {
 
           {/* Marks + Timetable */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5"><StudentAssessmentMarksCard role="faculty" /></div>
+            <div className="lg:col-span-5"><StudentAssessmentMarksCard role="hod" /></div>
             <div className="lg:col-span-7"><DepartmentTimetableCard role="hod" /></div>
           </div>
 

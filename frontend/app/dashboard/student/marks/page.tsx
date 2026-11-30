@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
+import AssessmentMarksReportView from '../../../../components/examination/AssessmentMarksReportView';
 
 interface SubTopicScore {
   code: string;
@@ -225,23 +226,20 @@ export default function StudentMarksPage() {
             </div>
           </div>
 
+          {/* FED UT / MID / PREU / EXTU ASSESSMENT MARKS REPORT */}
+          <AssessmentMarksReportView role="student" embedded />
+
+          {/* QUESTION-LEVEL & SUBTOPIC ANALYTICS (ONLINE PAPERS) */}
           {loading ? (
-            <div className="py-20 text-center text-[#4E5969] dark:text-slate-400 text-sm animate-pulse font-bold">
-              Loading your assessment marks...
+            <div className="py-10 text-center text-[#4E5969] dark:text-slate-400 text-sm animate-pulse font-bold">
+              Loading online exam SubTopic analytics...
             </div>
           ) : results.length === 0 ? (
-            <div className="p-10 rounded-[22px] bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 text-center space-y-3">
-              <div className="text-4xl">📊</div>
-              <h3 className="text-base font-black text-[#1B1E28] dark:text-white">No Assessment Results Yet</h3>
-              <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                Your marks will appear here once your faculty evaluates your exam papers.
+            <div className="p-6 rounded-[22px] bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 text-center space-y-2">
+              <h3 className="text-sm font-black text-[#1B1E28] dark:text-white">Question-Wise Paper Analytics</h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                Detailed question &amp; SubTopic charts will appear below whenever question-paper evaluations are published.
               </p>
-              <Link
-                href="/dashboard/student"
-                className="inline-block mt-2 px-4 py-2 bg-[#5B4BFF] text-white rounded-xl text-xs font-bold"
-              >
-                ← Back to Dashboard
-              </Link>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

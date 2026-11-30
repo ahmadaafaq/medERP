@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Roles } from '../common/decorators/roles.decorator';
 import { UserRole } from '../common/enums/role.enum';
@@ -19,7 +19,7 @@ export class DbSyncController {
   }
 
   @Get('backups')
-  @ApiOperation({ summary: 'List tenant-wise backup folders under F:\\AI_DOCKER\\UNICAMPUS_BACKUP_DB' })
+  @ApiOperation({ summary: 'List tenant-wise encrypted backup folders under BACKUP_ROOT_DIR (/var/backups/mederp)' })
   listBackups() {
     return this.dbSyncService.listBackups();
   }
@@ -71,10 +71,32 @@ export class DbSyncController {
     body: {
       direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
       tenantSlug?: string;
+      schema?: string;
       includePublic?: boolean;
       liveConfig: LiveDbConfig;
     },
   ) {
     return this.dbSyncService.syncDatabases(body);
+  }
+
+  @Post('start-job')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Start asynchronous DB sync job with live per-tenant progress tracking' })
+  startSyncJob(
+    @Body()
+    body: {
+      direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
+      tenantSlug?: string;
+      includePublic?: boolean;
+      liveConfig: LiveDbConfig;
+    },
+  ) {
+    return this.dbSyncService.startSyncJob(body);
+  }
+
+  @Get('job/:jobId')
+  @ApiOperation({ summary: 'Poll real-time tenant-wise DB sync progress' })
+  getSyncJobStatus(@Param('jobId') jobId: string) {
+    return this.dbSyncService.getSyncJobStatus(jobId);
   }
 }

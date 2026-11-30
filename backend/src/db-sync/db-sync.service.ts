@@ -10,6 +10,7 @@ const { Client } = require('pg');
 type PgClient = any;
 import * as fs from 'fs';
 import * as path from 'path';
+import * as crypto from 'crypto';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 
 export interface LiveDbConfig {
@@ -28,22 +29,103 @@ interface TableMeta {
   dependsOn: string[];
 }
 
+export interface SyncSchemaProgress {
+  schema: string;
+  slug: string;
+  status: 'PENDING' | 'BACKING_UP' | 'SYNCING' | 'DONE' | 'ERROR';
+  progressPct: number;
+  tablesTotal: number;
+  tablesSynced: number;
+  rowsSynced: number;
+  currentTable?: string;
+  preSyncBackup?: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface SyncJobState {
+  jobId: string;
+  direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  startedAt: string;
+  finishedAt?: string;
+  totalSchemas: number;
+  completedSchemas: number;
+  overallPct: number;
+  totalRowsSynced: number;
+  error?: string;
+  schemas: SyncSchemaProgress[];
+}
+
 @Injectable()
 export class DbSyncService {
   private readonly logger = new Logger(DbSyncService.name);
-  private readonly backupRoot =
-    process.env.BACKUP_ROOT_DIR || 'f:\\AI_DOCKER\\UNICAMPUS_BACKUP_DB';
+  private backupRoot: string =
+    process.env.BACKUP_ROOT_DIR || '/var/backups/mederp';
+  private readonly syncJobs = new Map<string, SyncJobState>();
 
   constructor(
     @InjectDataSource() private readonly localDs: DataSource,
     private readonly tenantSchemaService: TenantSchemaService,
   ) {
-    this.ensureDir(this.backupRoot);
+    try {
+      this.ensureDir(this.backupRoot);
+    } catch (err: any) {
+      const fallbackDir = path.join(process.cwd(), 'backups', 'mederp');
+      this.logger.warn(
+        `Backup directory '${this.backupRoot}' not writable (${err?.message}); falling back to '${fallbackDir}'.`,
+      );
+      this.backupRoot = fallbackDir;
+      try {
+        this.ensureDir(this.backupRoot);
+      } catch (fallbackErr: any) {
+        this.logger.warn(`Fallback backup directory error: ${fallbackErr?.message}`);
+      }
+    }
+  }
+
+  private getBackupEncryptionKey(): Buffer {
+    const rawKey = process.env.BACKUP_ENCRYPTION_KEY || process.env.JWT_SECRET;
+    if (!rawKey || rawKey.trim().length < 16) {
+      throw new BadRequestException(
+        'BACKUP_ENCRYPTION_KEY (or JWT_SECRET) is required for backup encryption/decryption.',
+      );
+    }
+    return crypto.createHash('sha256').update(rawKey).digest();
+  }
+
+  private encryptBackupPayload(plaintextJson: string): string {
+    const key = this.getBackupEncryptionKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintextJson, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return JSON.stringify({
+      format: 'mederp-aes-256-gcm-v1',
+      iv: iv.toString('base64'),
+      tag: tag.toString('base64'),
+      ciphertext: encrypted.toString('base64'),
+    });
+  }
+
+  private decryptBackupPayload(rawText: string): any {
+    const parsed = JSON.parse(rawText);
+    if (parsed && parsed.format === 'mederp-aes-256-gcm-v1') {
+      const key = this.getBackupEncryptionKey();
+      const iv = Buffer.from(parsed.iv, 'base64');
+      const tag = Buffer.from(parsed.tag, 'base64');
+      const ciphertext = Buffer.from(parsed.ciphertext, 'base64');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      return JSON.parse(decrypted);
+    }
+    return parsed;
   }
 
   private ensureDir(dirPath: string) {
     if (!fs.existsSync(dirPath)) {
-      fs.mkdirSync(dirPath, { recursive: true });
+      fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
     }
   }
 
@@ -54,17 +136,42 @@ export class DbSyncService {
     return name;
   }
 
+  private sanitizeHost(rawHost: string): string {
+    let h = String(rawHost || '').trim();
+    if (!h) return '';
+    // Strip accidental URL protocols (http://, https://, postgres://, postgresql://) & paths/ports
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(h)) {
+      try {
+        const u = new URL(h);
+        if (u.hostname) return u.hostname;
+      } catch {}
+    }
+    h = h.replace(/^[a-zA-Z]+:\/\//, '').split('/')[0];
+    if (h.includes('@')) h = h.split('@').pop() || h;
+    if (h.includes(':') && !h.startsWith('[')) h = h.split(':')[0];
+    return h.trim();
+  }
+
   private async connectRemote(cfg: LiveDbConfig): Promise<PgClient> {
-    if (!cfg?.host || !cfg?.user || !cfg?.database) {
+    const cleanHost = this.sanitizeHost(cfg?.host);
+    if (!cleanHost || !cfg?.user || !cfg?.database) {
       throw new BadRequestException('Live PostgreSQL host, user, and database are required.');
     }
+    const caPath = process.env.DB_SSL_CA || process.env.CA_CERT_PATH;
+    const sslOptions = cfg.ssl
+      ? {
+          rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
+          ...(caPath && fs.existsSync(caPath) ? { ca: fs.readFileSync(caPath, 'utf8') } : {}),
+        }
+      : undefined;
+
     const client = new Client({
-      host: String(cfg.host).trim(),
+      host: cleanHost,
       port: parseInt(String(cfg.port || 5432), 10) || 5432,
       user: String(cfg.user).trim(),
       password: String(cfg.password ?? ''),
       database: String(cfg.database).trim(),
-      ssl: cfg.ssl ? { rejectUnauthorized: false } : undefined,
+      ssl: sslOptions,
       connectionTimeoutMillis: 10000,
     });
     await client.connect();
@@ -329,19 +436,22 @@ export class DbSyncService {
   }
 
   /**
-   * Create tenant-wise backup under F:\AI_DOCKER\UNICAMPUS_BACKUP_DB\<schema>\
-   * Always updates LATEST_BACKUP.json + keeps last 5 timestamped backups.
+   * Create tenant-wise encrypted backup under BACKUP_ROOT_DIR (/var/backups/mederp/<schema>/)
+   * Always updates LATEST_BACKUP.json.enc + keeps last 5 timestamped backups.
    */
   async createTenantBackup(
     schema: string,
     source: 'LOCAL' | 'LIVE' = 'LOCAL',
     liveCfg?: LiveDbConfig,
+    existingRemoteClient?: PgClient,
   ) {
     this.assertValidIdentifier(schema, 'schema');
-    let remotePgClient: PgClient | null = null;
+    let ownRemoteClient: PgClient | null = null;
     try {
       const target: 'LOCAL' | PgClient =
-        source === 'LIVE' ? (remotePgClient = await this.connectRemote(liveCfg!)) : 'LOCAL';
+        source === 'LIVE'
+          ? (existingRemoteClient || (ownRemoteClient = await this.connectRemote(liveCfg!)))
+          : 'LOCAL';
 
       const tables = await this.getOrderedTables(target, schema);
       const dump: Record<string, any[]> = {};
@@ -371,16 +481,17 @@ export class DbSyncService {
         2,
       );
 
-      const versionedPath = path.join(tenantDir, `backup_${source.toLowerCase()}_${stamp}.json`);
-      const latestPath = path.join(tenantDir, 'LATEST_BACKUP.json');
+      const versionedPath = path.join(tenantDir, `backup_${source.toLowerCase()}_${stamp}.json.enc`);
+      const latestPath = path.join(tenantDir, 'LATEST_BACKUP.json.enc');
+      const encryptedPayload = this.encryptBackupPayload(payload);
 
-      fs.writeFileSync(versionedPath, payload, 'utf8');
-      fs.writeFileSync(latestPath, payload, 'utf8');
+      fs.writeFileSync(versionedPath, encryptedPayload, { encoding: 'utf8', mode: 0o600 });
+      fs.writeFileSync(latestPath, encryptedPayload, { encoding: 'utf8', mode: 0o600 });
 
       // Prune old timestamped backups (keep latest 5)
       const files = fs
         .readdirSync(tenantDir)
-        .filter((f) => f.startsWith('backup_') && f.endsWith('.json'))
+        .filter((f) => f.startsWith('backup_') && (f.endsWith('.json.enc') || f.endsWith('.json')))
         .sort()
         .reverse();
       for (const oldFile of files.slice(5)) {
@@ -396,7 +507,7 @@ export class DbSyncService {
         latestPath,
       };
     } finally {
-      if (remotePgClient) await remotePgClient.end().catch(() => {});
+      if (ownRemoteClient) await ownRemoteClient.end().catch(() => {});
     }
   }
 
@@ -431,7 +542,7 @@ export class DbSyncService {
       const folderPath = path.join(this.backupRoot, d.name);
       const files = fs
         .readdirSync(folderPath)
-        .filter((f) => f.endsWith('.json'))
+        .filter((f) => f.endsWith('.json.enc') || f.endsWith('.json'))
         .map((f) => {
           const full = path.join(folderPath, f);
           const stat = fs.statSync(full);
@@ -439,7 +550,7 @@ export class DbSyncService {
             fileName: f,
             sizeBytes: stat.size,
             modifiedAt: stat.mtime.toISOString(),
-            isLatest: f === 'LATEST_BACKUP.json',
+            isLatest: f === 'LATEST_BACKUP.json.enc' || f === 'LATEST_BACKUP.json',
           };
         })
         .sort((a, b) => (a.isLatest ? -1 : b.isLatest ? 1 : b.modifiedAt.localeCompare(a.modifiedAt)));
@@ -460,7 +571,7 @@ export class DbSyncService {
 
   async restoreBackup(
     schema: string,
-    fileName = 'LATEST_BACKUP.json',
+    fileName = 'LATEST_BACKUP.json.enc',
     targetEnv: 'LOCAL' | 'LIVE' = 'LOCAL',
     liveCfg?: LiveDbConfig,
   ) {
@@ -469,12 +580,18 @@ export class DbSyncService {
       throw new BadRequestException('Invalid backup filename.');
     }
 
-    const filePath = path.join(this.backupRoot, schema, fileName);
+    let filePath = path.join(this.backupRoot, schema, fileName);
+    if (!fs.existsSync(filePath) && fileName === 'LATEST_BACKUP.json.enc') {
+      const legacyPath = path.join(this.backupRoot, schema, 'LATEST_BACKUP.json');
+      if (fs.existsSync(legacyPath)) {
+        filePath = legacyPath;
+      }
+    }
     if (!fs.existsSync(filePath)) {
       throw new BadRequestException(`Backup file not found: ${filePath}`);
     }
 
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const parsed = this.decryptBackupPayload(fs.readFileSync(filePath, 'utf8'));
     const tableDump: Record<string, any[]> = parsed?.tables || {};
 
     let remotePgClient: PgClient | null = null;
@@ -507,13 +624,246 @@ export class DbSyncService {
     }
   }
 
-  /**
-   * Bidirectional Sync: LOCAL_TO_LIVE or LIVE_TO_LOCAL
-   * Automatically creates a pre-sync tenant backup under F:\AI_DOCKER\UNICAMPUS_BACKUP_DB\<schema>\
-   */
-  async syncDatabases(params: {
+  private async ensureDestTableFromSource(
+    sourceTarget: 'LOCAL' | PgClient,
+    destTarget: 'LOCAL' | PgClient,
+    schema: string,
+    tableName: string,
+    primaryKeys: string[],
+  ): Promise<boolean> {
+    this.assertValidIdentifier(schema, 'schema');
+    this.assertValidIdentifier(tableName, 'table');
+
+    const destTableCheck = await this.queryTarget(
+      destTarget,
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2`,
+      [schema, tableName],
+    ).catch(() => []);
+    if (destTableCheck.length > 0) return true;
+
+    const colDefs = await this.queryTarget(
+      sourceTarget,
+      `SELECT a.attname AS column_name,
+              pg_catalog.format_type(a.atttypid, a.atttypmod) AS full_type,
+              a.attnotnull AS not_null
+       FROM pg_catalog.pg_attribute a
+       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+       ORDER BY a.attnum`,
+      [schema, tableName],
+    ).catch(() => []);
+
+    if (colDefs.length === 0) return false;
+
+    const colSql = colDefs.map((c: any) => {
+      const colName = this.assertValidIdentifier(c.column_name, 'column');
+      const fullType = String(c.full_type || 'text').replace(new RegExp(`"${schema}"\\.`, 'g'), '');
+      return `"${colName}" ${fullType}`;
+    });
+    if (primaryKeys.length > 0) {
+      const pkCols = primaryKeys.map((pk) => `"${this.assertValidIdentifier(pk, 'column')}"`).join(', ');
+      colSql.push(`PRIMARY KEY (${pkCols})`);
+    }
+
+    try {
+      await this.queryTarget(
+        destTarget,
+        `CREATE TABLE IF NOT EXISTS "${schema}"."${tableName}" (${colSql.join(', ')})`,
+      );
+      return true;
+    } catch (err: any) {
+      this.logger.warn(`Could not auto-create "${schema}"."${tableName}" on destination: ${err?.message}`);
+      return false;
+    }
+  }
+
+  private async syncSingleSchemaWithClient(params: {
+    schema: string;
     direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
-    tenantSlug?: string; // 'ALL' or specific slug
+    sourceTarget: 'LOCAL' | PgClient;
+    destTarget: 'LOCAL' | PgClient;
+    liveConfig: LiveDbConfig;
+    remotePgClient: PgClient;
+    progressEntry?: SyncSchemaProgress;
+    onProgress?: () => void;
+  }) {
+    const {
+      schema,
+      direction,
+      sourceTarget,
+      destTarget,
+      liveConfig,
+      remotePgClient,
+      progressEntry,
+      onProgress,
+    } = params;
+    const destBackupSource: 'LOCAL' | 'LIVE' = direction === 'LOCAL_TO_LIVE' ? 'LIVE' : 'LOCAL';
+    const backupRemoteClient = destBackupSource === 'LIVE' ? remotePgClient : undefined;
+    const t0 = Date.now();
+
+    const markProgress = (patch: Partial<SyncSchemaProgress>) => {
+      if (!progressEntry) return;
+      Object.assign(progressEntry, patch);
+      progressEntry.durationMs = Date.now() - t0;
+      onProgress?.();
+    };
+
+    try {
+      this.assertValidIdentifier(schema, 'schema');
+      markProgress({ status: 'BACKING_UP', progressPct: 5, currentTable: 'Pre-sync backup' });
+
+      // Ensure destination schema exists
+      if (schema.startsWith('tenant_')) {
+        const slug = schema.replace(/^tenant_/, '');
+        if (destTarget === 'LOCAL') {
+          await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
+        } else {
+          await this.queryTarget(destTarget, `CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+        }
+      }
+
+      // Automatic pre-sync backup of destination schema (using already-open remote connection)
+      let preSyncBackup: string | undefined;
+      const destHasSchema = await this.queryTarget(
+        destTarget,
+        `SELECT 1 FROM information_schema.schemata WHERE schema_name = $1`,
+        [schema],
+      ).catch(() => []);
+      if (destHasSchema.length > 0) {
+        const bRes = await this.createTenantBackup(
+          schema,
+          destBackupSource,
+          destBackupSource === 'LIVE' ? liveConfig : undefined,
+          backupRemoteClient,
+        ).catch(() => null);
+        preSyncBackup = bRes?.latestPath;
+      }
+
+      const sourceTables = await this.getOrderedTables(sourceTarget, schema);
+      let tablesSynced = 0;
+      let rowsSynced = 0;
+      const tablesTotal = sourceTables.length;
+      markProgress({
+        status: 'SYNCING',
+        tablesTotal,
+        tablesSynced: 0,
+        progressPct: tablesTotal === 0 ? 95 : 10,
+        preSyncBackup,
+        currentTable: sourceTables[0]?.tableName || undefined,
+      });
+
+      for (const meta of sourceTables) {
+        markProgress({ currentTable: meta.tableName });
+
+        if (destTarget !== 'LOCAL') {
+          const tableReady = await this.ensureDestTableFromSource(
+            sourceTarget,
+            destTarget,
+            schema,
+            meta.tableName,
+            meta.primaryKeys,
+          );
+          if (!tableReady) {
+            tablesSynced++;
+            const pct = tablesTotal > 0 ? Math.min(95, 10 + Math.round((tablesSynced / tablesTotal) * 85)) : 95;
+            markProgress({ tablesSynced, rowsSynced, progressPct: pct });
+            continue;
+          }
+        }
+
+        const rows = await this.queryTarget(
+          sourceTarget,
+          `SELECT * FROM "${schema}"."${meta.tableName}"`,
+        ).catch(() => []);
+
+        if (rows.length > 0) {
+          const count = await this.upsertTableRows(destTarget, schema, meta, rows);
+          rowsSynced += count;
+        }
+        tablesSynced++;
+        const pct = tablesTotal > 0 ? Math.min(95, 10 + Math.round((tablesSynced / tablesTotal) * 85)) : 95;
+        markProgress({ tablesSynced, rowsSynced, progressPct: pct });
+      }
+
+      // Also save fresh latest backup of the newly synced data
+      await this.createTenantBackup(
+        schema,
+        destBackupSource,
+        destBackupSource === 'LIVE' ? liveConfig : undefined,
+        backupRemoteClient,
+      ).catch(() => null);
+
+      const finalDuration = Date.now() - t0;
+      markProgress({
+        status: 'DONE',
+        progressPct: 100,
+        tablesSynced,
+        tablesTotal,
+        rowsSynced,
+        preSyncBackup,
+        currentTable: undefined,
+        durationMs: finalDuration,
+      });
+
+      return {
+        schema,
+        tablesSynced,
+        rowsSynced,
+        preSyncBackup,
+        durationMs: finalDuration,
+      };
+    } catch (schemaErr: any) {
+      const errMsg = schemaErr?.message || 'Schema sync failed';
+      const finalDuration = Date.now() - t0;
+      markProgress({
+        status: 'ERROR',
+        progressPct: 100,
+        error: errMsg,
+        currentTable: undefined,
+        durationMs: finalDuration,
+      });
+      return {
+        schema,
+        tablesSynced: 0,
+        rowsSynced: 0,
+        durationMs: finalDuration,
+        error: errMsg,
+      };
+    }
+  }
+
+  private async resolveSchemasList(
+    sourceTarget: 'LOCAL' | PgClient,
+    tenantSlug?: string,
+    includePublic = true,
+  ): Promise<string[]> {
+    let schemasToSync: string[] = [];
+    if (tenantSlug && tenantSlug !== 'ALL') {
+      const cleanSlug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+      schemasToSync = [`tenant_${cleanSlug}`];
+    } else {
+      schemasToSync = await this.listSchemas(sourceTarget);
+    }
+    if (includePublic && !schemasToSync.includes('public')) {
+      schemasToSync.unshift('public');
+    }
+    return schemasToSync;
+  }
+
+  private pruneOldJobs() {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const [id, job] of this.syncJobs.entries()) {
+      const ts = new Date(job.startedAt).getTime();
+      if (job.status !== 'RUNNING' && ts < cutoff) {
+        this.syncJobs.delete(id);
+      }
+    }
+  }
+
+  async startSyncJob(params: {
+    direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
+    tenantSlug?: string;
     includePublic?: boolean;
     liveConfig: LiveDbConfig;
   }) {
@@ -522,23 +872,122 @@ export class DbSyncService {
       throw new BadRequestException('direction must be LOCAL_TO_LIVE or LIVE_TO_LOCAL');
     }
 
+    this.pruneOldJobs();
+    const remotePgClient = await this.connectRemote(liveConfig);
+    const sourceTarget: 'LOCAL' | PgClient = direction === 'LOCAL_TO_LIVE' ? 'LOCAL' : remotePgClient;
+    const destTarget: 'LOCAL' | PgClient = direction === 'LOCAL_TO_LIVE' ? remotePgClient : 'LOCAL';
+
+    let schemasToSync: string[] = [];
+    try {
+      schemasToSync = await this.resolveSchemasList(sourceTarget, tenantSlug, includePublic);
+    } catch (err) {
+      await remotePgClient.end().catch(() => {});
+      throw err;
+    }
+
+    const jobId = crypto.randomUUID();
+    const job: SyncJobState = {
+      jobId,
+      direction,
+      status: 'RUNNING',
+      startedAt: new Date().toISOString(),
+      totalSchemas: schemasToSync.length,
+      completedSchemas: 0,
+      overallPct: 0,
+      totalRowsSynced: 0,
+      schemas: schemasToSync.map((schema) => ({
+        schema,
+        slug: schema === 'public' ? 'public' : schema.replace(/^tenant_/, ''),
+        status: 'PENDING',
+        progressPct: 0,
+        tablesTotal: 0,
+        tablesSynced: 0,
+        rowsSynced: 0,
+        durationMs: 0,
+      })),
+    };
+    this.syncJobs.set(jobId, job);
+
+    const recomputeOverall = () => {
+      const total = job.schemas.length || 1;
+      const pctSum = job.schemas.reduce((sum, s) => sum + s.progressPct, 0);
+      job.overallPct = Math.round(pctSum / total);
+      job.completedSchemas = job.schemas.filter((s) => s.status === 'DONE' || s.status === 'ERROR').length;
+      job.totalRowsSynced = job.schemas.reduce((sum, s) => sum + (s.rowsSynced || 0), 0);
+    };
+
+    // Execute sync asynchronously without holding HTTP connection open (zero proxy timeout)
+    setImmediate(async () => {
+      try {
+        for (const entry of job.schemas) {
+          await this.syncSingleSchemaWithClient({
+            schema: entry.schema,
+            direction,
+            sourceTarget,
+            destTarget,
+            liveConfig,
+            remotePgClient,
+            progressEntry: entry,
+            onProgress: recomputeOverall,
+          });
+          recomputeOverall();
+        }
+        job.status = 'COMPLETED';
+        job.overallPct = 100;
+        job.finishedAt = new Date().toISOString();
+      } catch (err: any) {
+        job.status = 'FAILED';
+        job.error = err?.message || 'Sync job failed';
+        job.finishedAt = new Date().toISOString();
+      } finally {
+        await remotePgClient.end().catch(() => {});
+      }
+    });
+
+    return {
+      success: true,
+      jobId,
+      backupRoot: this.backupRoot,
+      job,
+    };
+  }
+
+  getSyncJobStatus(jobId: string) {
+    const job = this.syncJobs.get(jobId);
+    if (!job) {
+      throw new BadRequestException(`Sync job "${jobId}" not found or expired.`);
+    }
+    return {
+      success: true,
+      backupRoot: this.backupRoot,
+      job,
+    };
+  }
+
+  /**
+   * Bidirectional Sync: LOCAL_TO_LIVE or LIVE_TO_LOCAL (supports optional single schema)
+   * Automatically creates a pre-sync encrypted tenant backup under BACKUP_ROOT_DIR/<schema>/
+   */
+  async syncDatabases(params: {
+    direction: 'LOCAL_TO_LIVE' | 'LIVE_TO_LOCAL';
+    tenantSlug?: string; // 'ALL' or specific slug
+    schema?: string;
+    includePublic?: boolean;
+    liveConfig: LiveDbConfig;
+  }) {
+    const { direction, tenantSlug, schema: explicitSchema, includePublic = true, liveConfig } = params;
+    if (!['LOCAL_TO_LIVE', 'LIVE_TO_LOCAL'].includes(direction)) {
+      throw new BadRequestException('direction must be LOCAL_TO_LIVE or LIVE_TO_LOCAL');
+    }
+
     const remotePgClient = await this.connectRemote(liveConfig);
     try {
       const sourceTarget: 'LOCAL' | PgClient = direction === 'LOCAL_TO_LIVE' ? 'LOCAL' : remotePgClient;
       const destTarget: 'LOCAL' | PgClient = direction === 'LOCAL_TO_LIVE' ? remotePgClient : 'LOCAL';
-      const destBackupSource: 'LOCAL' | 'LIVE' = direction === 'LOCAL_TO_LIVE' ? 'LIVE' : 'LOCAL';
 
-      let schemasToSync: string[] = [];
-      if (tenantSlug && tenantSlug !== 'ALL') {
-        const cleanSlug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
-        schemasToSync = [`tenant_${cleanSlug}`];
-      } else {
-        schemasToSync = await this.listSchemas(sourceTarget);
-      }
-
-      if (includePublic) {
-        schemasToSync.unshift('public');
-      }
+      const schemasToSync = explicitSchema
+        ? [explicitSchema]
+        : await this.resolveSchemasList(sourceTarget, tenantSlug, includePublic);
 
       const report: Array<{
         schema: string;
@@ -550,90 +999,15 @@ export class DbSyncService {
       }> = [];
 
       for (const schema of schemasToSync) {
-        const t0 = Date.now();
-        try {
-          this.assertValidIdentifier(schema, 'schema');
-
-          // Ensure destination schema exists
-          if (schema.startsWith('tenant_')) {
-            const slug = schema.replace(/^tenant_/, '');
-            if (destTarget === 'LOCAL') {
-              await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-            } else {
-              // Ensure schema & clone DDL from local if missing on live
-              await this.queryTarget(destTarget, `CREATE SCHEMA IF NOT EXISTS "${schema}"`);
-            }
-          }
-
-          // Automatic pre-sync backup of destination schema (if it exists)
-          let preSyncBackup: string | undefined;
-          const destHasSchema = await this.queryTarget(
-            destTarget,
-            `SELECT 1 FROM information_schema.schemata WHERE schema_name = $1`,
-            [schema],
-          );
-          if (destHasSchema.length > 0) {
-            const bRes = await this.createTenantBackup(
-              schema,
-              destBackupSource,
-              destBackupSource === 'LIVE' ? liveConfig : undefined,
-            ).catch(() => null);
-            preSyncBackup = bRes?.latestPath;
-          }
-
-          const sourceTables = await this.getOrderedTables(sourceTarget, schema);
-          // For public schema, skip super_admins unless explicitly desired? Keep tenants, firms, license_keys, menu_registry, firm_role_permissions, super_admins
-          let tablesSynced = 0;
-          let rowsSynced = 0;
-
-          for (const meta of sourceTables) {
-            // Ensure table exists on destination if it's a tenant table missing on LIVE
-            if (destTarget !== 'LOCAL') {
-              const destTableCheck = await this.queryTarget(
-                destTarget,
-                `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2`,
-                [schema, meta.tableName],
-              );
-              if (destTableCheck.length === 0) {
-                continue; // Destination schema needs standard migrations/provisionSchema on live first
-              }
-            }
-
-            const rows = await this.queryTarget(
-              sourceTarget,
-              `SELECT * FROM "${schema}"."${meta.tableName}"`,
-            ).catch(() => []);
-
-            if (rows.length > 0) {
-              const count = await this.upsertTableRows(destTarget, schema, meta, rows);
-              rowsSynced += count;
-            }
-            tablesSynced++;
-          }
-
-          // Also save fresh latest backup of the newly synced data
-          await this.createTenantBackup(
-            schema,
-            destBackupSource,
-            destBackupSource === 'LIVE' ? liveConfig : undefined,
-          ).catch(() => null);
-
-          report.push({
-            schema,
-            tablesSynced,
-            rowsSynced,
-            preSyncBackup,
-            durationMs: Date.now() - t0,
-          });
-        } catch (schemaErr: any) {
-          report.push({
-            schema,
-            tablesSynced: 0,
-            rowsSynced: 0,
-            durationMs: Date.now() - t0,
-            error: schemaErr?.message || 'Schema sync failed',
-          });
-        }
+        const res = await this.syncSingleSchemaWithClient({
+          schema,
+          direction,
+          sourceTarget,
+          destTarget,
+          liveConfig,
+          remotePgClient,
+        });
+        report.push(res);
       }
 
       return {

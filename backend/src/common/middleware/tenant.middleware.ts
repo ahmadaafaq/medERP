@@ -2,6 +2,7 @@ import {
   Injectable,
   NestMiddleware,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -95,6 +96,10 @@ export class TenantMiddleware implements NestMiddleware {
       slug = 'srms-cet-bareilly';
     } else if (slug === 'srms-cetr' || slug === 'srms_cetr' || slug === 'cetr' || slug === '2') {
       slug = 'srms-cetr-bareilly';
+    }
+
+    if (!/^[a-z0-9-]+$/.test(slug)) {
+      throw new BadRequestException('Invalid tenant identifier format');
     }
 
     // Fast-path: Check in-memory cache first to avoid repetitive remote DB roundtrips

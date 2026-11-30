@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 
 interface MasterOption {
   id: string;
@@ -458,6 +459,14 @@ export default function MarksExcelModal({
   if (!isOpen) return null;
 
   const activeExams = preview?.examTypes || selectedExams;
+  const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+  const reportHref = currentPath.includes('/dashboard/clerk')
+    ? '/dashboard/clerk/marks-report'
+    : currentPath.includes('/dashboard/hod')
+    ? '/dashboard/hod/marks-report'
+    : currentPath.includes('/dashboard/faculty')
+    ? '/dashboard/faculty/reports/marks-report'
+    : '/dashboard/admin/reports/marks-report';
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
@@ -475,20 +484,29 @@ export default function MarksExcelModal({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white font-black flex items-center justify-center cursor-pointer"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href={reportHref}
+              onClick={onClose}
+              className="px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-black transition whitespace-nowrap"
+            >
+              View Marks Report ➔
+            </Link>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white font-black flex items-center justify-center cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="p-5 sm:p-6 overflow-y-auto space-y-4 flex-1">
           {feedback && (
             <div
-              className={`p-3.5 rounded-xl text-xs font-bold border flex items-center justify-between ${
+              className={`p-3.5 rounded-xl text-xs font-bold border flex items-center justify-between gap-3 ${
                 feedback.type === 'success'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
                   : feedback.type === 'error'
@@ -497,9 +515,20 @@ export default function MarksExcelModal({
               }`}
             >
               <span>{feedback.text}</span>
-              <button onClick={() => setFeedback(null)} className="opacity-60 hover:opacity-100 ml-3">
-                ✕
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {feedback.type === 'success' && (
+                  <Link
+                    href={reportHref}
+                    onClick={onClose}
+                    className="px-2.5 py-1 rounded-lg bg-[#5B4BFF] text-white text-[11px] font-black hover:bg-[#4938f0]"
+                  >
+                    Open Full Report ➔
+                  </Link>
+                )}
+                <button onClick={() => setFeedback(null)} className="opacity-60 hover:opacity-100 ml-1">
+                  ✕
+                </button>
+              </div>
             </div>
           )}
 

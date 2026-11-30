@@ -1,12 +1,50 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 // Global in-memory cache preserved across mounts, route transitions, and re-renders
 const sidebarPermissionsCache = new Map<string, { keys: string[]; timestamp: number }>();
-const PERMS_CACHE_TTL_MS = 5 * 1000; // 5 seconds for instant menu responsiveness
+const PERMS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes so sidebar never refreshes on navigation (invalidated on permissionsUpdated/tenantChange/storage)
+
+let persistedMisReportsOpen = true;
+let persistedMedicalLogbookOpen = true;
+let persistedSidebarScrollTop = 0;
+
+function resolveSidebarTenantSlug(): string {
+  if (typeof window === 'undefined') return '';
+  let rawSlug =
+    localStorage.getItem('tenantSlug') ||
+    localStorage.getItem('selectedTenant') ||
+    localStorage.getItem('institutionSlug') ||
+    localStorage.getItem('tenant') ||
+    '';
+
+  try {
+    const rawUser = localStorage.getItem('user');
+    if (rawUser) {
+      const u = JSON.parse(rawUser);
+      if (u.tenantSlug) rawSlug = u.tenantSlug;
+      else if (u.firm_slug) rawSlug = u.firm_slug;
+      else if (u.firm_id) rawSlug = u.firm_id;
+    }
+  } catch {}
+
+  if (!rawSlug) {
+    const colgCd = localStorage.getItem('colg_cd');
+    if (colgCd) rawSlug = colgCd;
+  }
+
+  const cleanSlug = rawSlug.toLowerCase().trim().replace(/^tenant_/, '').replace(/^tenant-/, '');
+  if (!cleanSlug) return 'srms-cet-bareilly';
+  if (cleanSlug === '1' || cleanSlug === 'srms' || cleanSlug === 'srms-cet' || cleanSlug === 'cet') return 'srms-cet-bareilly';
+  if (cleanSlug === '2' || cleanSlug === 'srms-cetr' || cleanSlug === 'srms-cetr-bareilly') return 'srms-cetr-bareilly';
+  if (cleanSlug === '11' || cleanSlug === 'srms-ims' || cleanSlug === 'ims') return 'srms-ims';
+  if (cleanSlug === '3' || cleanSlug === 'srms-ibs' || cleanSlug === 'srms-ibs-lucknow') return 'srms-ibs-lucknow';
+  if (cleanSlug === '4' || cleanSlug === 'srms-iahs' || cleanSlug === 'srms-iahs-bareilly') return 'srms-iahs-bareilly';
+  return cleanSlug;
+}
 
 interface SidebarProps {
   role?: 'student' | 'faculty' | 'admin' | 'warden' | 'clerk' | 'superadmin' | 'owner' | 'hod' | 'dqac';
@@ -59,8 +97,22 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
         ? 'owner'
         : 'student';
   }
-  const [misReportsOpen, setMisReportsOpen] = useState(true);
-  const [medicalLogbookOpen, setMedicalLogbookOpen] = useState(true);
+  const [misReportsOpen, setMisReportsOpenState] = useState<boolean>(() => persistedMisReportsOpen);
+  const setMisReportsOpen = (val: boolean | ((prev: boolean) => boolean)) => {
+    setMisReportsOpenState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      persistedMisReportsOpen = next;
+      return next;
+    });
+  };
+  const [medicalLogbookOpen, setMedicalLogbookOpenState] = useState<boolean>(() => persistedMedicalLogbookOpen);
+  const setMedicalLogbookOpen = (val: boolean | ((prev: boolean) => boolean)) => {
+    setMedicalLogbookOpenState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      persistedMedicalLogbookOpen = next;
+      return next;
+    });
+  };
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('sidebarCollapsed') === 'true';
@@ -110,8 +162,7 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
   });
   const [enabledKeys, setEnabledKeys] = useState<string[] | null>(() => {
     if (typeof window !== 'undefined') {
-      const rawSlug = localStorage.getItem('tenantSlug') || localStorage.getItem('selectedTenant') || '';
-      const cleanSlug = rawSlug.toLowerCase().trim().replace(/^tenant_/, '').replace(/^tenant-/, '') || 'srms-cet-bareilly';
+      const cleanSlug = resolveSidebarTenantSlug();
       const targetRole = (role || propRole || localStorage.getItem('role') || 'student').toUpperCase();
       const cacheKey = `${cleanSlug}:${targetRole}`;
 
@@ -153,7 +204,7 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
     }
     return false;
   });
-  const [currentTenantSlug, setCurrentTenantSlug] = useState<string>('srms');
+  const [currentTenantSlug, setCurrentTenantSlug] = useState<string>(() => resolveSidebarTenantSlug());
 
   const loadPermissionsAndBranding = () => {
     if (typeof window === 'undefined') return;
@@ -362,13 +413,26 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
         tenantSlug = 'srms-iahs-bareilly';
       }
 
-      setCurrentTenantSlug(cleanSlug || tenantSlug || 'srms');
+      const nextSlug = cleanSlug || tenantSlug || '';
+      setCurrentTenantSlug((prev) => (prev === nextSlug ? prev : nextSlug));
 
       const targetRole = (role || 'student').toUpperCase();
       const cacheKey = `${tenantSlug}:${targetRole}`;
 
-      // 0. If already cached and fresh, use cache and skip network request
-      const cached = sidebarPermissionsCache.get(cacheKey);
+      // 0. If already cached in memory or sessionStorage and fresh, use cache and skip network request
+      let cached = sidebarPermissionsCache.get(cacheKey);
+      if (!cached && typeof window !== 'undefined') {
+        try {
+          const stored = sessionStorage.getItem(`med_sidebar_perms_${cacheKey}`);
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (parsed && Array.isArray(parsed.keys) && Date.now() - parsed.timestamp < PERMS_CACHE_TTL_MS) {
+              cached = parsed;
+              sidebarPermissionsCache.set(cacheKey, parsed);
+            }
+          }
+        } catch {}
+      }
       if (cached && Date.now() - cached.timestamp < PERMS_CACHE_TTL_MS) {
         if (!enabledKeys || enabledKeys.length === 0) {
           setEnabledKeys(cached.keys);
@@ -612,7 +676,11 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
   };
 
   useEffect(() => {
-    if (pathname?.startsWith('/dashboard/faculty/reports') || pathname?.startsWith('/dashboard/admin/reports')) {
+    if (
+      pathname?.startsWith('/dashboard/faculty/reports') ||
+      pathname?.startsWith('/dashboard/admin/reports') ||
+      pathname?.startsWith('/dashboard/hod/marks-report')
+    ) {
       setMisReportsOpen(true);
     }
     if (pathname?.includes('/medical-logbook')) {
@@ -622,18 +690,51 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
 
   const asideRef = useRef<HTMLElement | null>(null);
 
-  // Auto-scroll sidebar container so the active route stays comfortably in view
+  // Track and persist sidebar scroll position across page transitions
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (asideRef.current) {
-        const activeLink = asideRef.current.querySelector('a.border-\\[\\#F36C21\\], a[data-active="true"]');
-        if (activeLink) {
-          activeLink.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const aside = asideRef.current;
+    if (!aside) return;
+    const handleScroll = () => {
+      persistedSidebarScrollTop = aside.scrollTop;
+      try {
+        sessionStorage.setItem('med_sidebar_scroll_top', String(aside.scrollTop));
+      } catch {}
+    };
+    aside.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      aside.removeEventListener('scroll', handleScroll);
+    };
+  }, []);
+
+  // Synchronously restore prior sidebar scroll position without re-scrolling or jumping on click
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    if (!aside) return;
+    let targetTop = persistedSidebarScrollTop;
+    if (!targetTop && typeof window !== 'undefined') {
+      try {
+        const storedTop = Number(sessionStorage.getItem('med_sidebar_scroll_top') || '0');
+        if (Number.isFinite(storedTop) && storedTop > 0) {
+          targetTop = storedTop;
+          persistedSidebarScrollTop = storedTop;
         }
+      } catch {}
+    }
+    if (targetTop > 0) {
+      aside.scrollTop = targetTop;
+    }
+
+    // Only nudge scroll instantaneously if the active link is completely out of the visible viewport
+    const activeLink = aside.querySelector('a.border-\\[\\#F36C21\\], a[data-active="true"]') as HTMLElement | null;
+    if (activeLink) {
+      const asideRect = aside.getBoundingClientRect();
+      const linkRect = activeLink.getBoundingClientRect();
+      if (linkRect.top < asideRect.top + 48 || linkRect.bottom > asideRect.bottom - 16) {
+        activeLink.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+        persistedSidebarScrollTop = aside.scrollTop;
       }
-    }, 80);
-    return () => clearTimeout(timer);
-  }, [pathname, misReportsOpen]);
+    }
+  }, [pathname, misReportsOpen, medicalLogbookOpen]);
 
   const isLinkActive = (href: string) => {
     const isRootTab = href === '/dashboard/faculty' || href === '/dashboard/student' || href === '/dashboard/admin' || href === '/dashboard/clerk' || href === '/dashboard/warden' || href === '/dashboard/owner' || href === '/dashboard/superadmin' || href === '/dashboard/dqac' || href === '/dashboard/hod';
@@ -766,7 +867,7 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
 
           {/* Navigation Menu */}
           <nav onClick={handleNavClick} className="space-y-2 text-xs font-medium pr-1">
-          {role === 'owner' ? (
+          {role === 'owner' || role === 'superadmin' ? (
             <>
               <div className="px-2 py-1 text-[10px] font-black text-[#F36C21] uppercase tracking-wider">
                 SaaS Control Center
@@ -847,15 +948,6 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                 </svg>
                 <span>Owner Password</span>
-              </Link>
-            </>
-          ) : role === 'superadmin' ? (
-            <>
-              <Link href="/dashboard/owner" data-active={isLinkActive('/dashboard/owner') ? 'true' : undefined} className={getLinkClass('/dashboard/owner')}>
-                <svg className="w-4 h-4 shrink-0 transition-transform group-hover:scale-110" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                <span>Owner Portal</span>
               </Link>
             </>
           ) : enabledKeys === null ? (
@@ -1194,6 +1286,8 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                 isAllowed('admin_attendance_reports', '/dashboard/admin/attendance-reports') || 
                 isAllowed('admin_reports_theory_result', '/dashboard/admin/reports/theory-result') ||
                 isAllowed('admin_reports_logbook', '/dashboard/admin/reports/logbook') ||
+                isAllowed('admin_reports_marks', '/dashboard/admin/reports/marks-report') ||
+                isAllowed('admin_assessment_marks', '/dashboard/admin/assessment-marks') ||
                 isAllowed('admin_logbook', '/dashboard/admin/reports/logbook')) && (
                 <div className="space-y-1">
                   <button
@@ -1260,6 +1354,21 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                         >
                           <span className="w-1.5 h-1.5 rounded-full bg-[#0E9F6E]"></span>
                           <span>3. Academic Portfolio & Merit</span>
+                        </Link>
+                      )}
+
+                      {(isAllowed('admin_reports_marks', '/dashboard/admin/reports/marks-report') || isAllowed('admin_reports', '/dashboard/admin/reports') || isAllowed('admin_assessment_marks', '/dashboard/admin/assessment-marks')) && (
+                        <Link
+                          href="/dashboard/admin/reports/marks-report"
+                          data-active={isLinkActive('/dashboard/admin/reports/marks-report') ? 'true' : undefined}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all ${
+                            pathname === '/dashboard/admin/reports/marks-report'
+                              ? 'font-black text-[#F36C21] bg-[#F36C21]/12 shadow-sm'
+                              : 'font-medium text-[#475467] dark:text-slate-300 hover:text-[#11141A] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5B4BFF]"></span>
+                          <span>4. Exam Marks Report (UT/MID)</span>
                         </Link>
                       )}
                     </div>
@@ -1569,6 +1678,8 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
               {(isAllowed('faculty_reports', '/dashboard/faculty/reports') || 
                 isAllowed('faculty_reports_attendance', '/dashboard/faculty/reports/attendance') || 
                 isAllowed('faculty_reports_theory_result', '/dashboard/faculty/reports/theory-result') ||
+                isAllowed('faculty_reports_marks', '/dashboard/faculty/reports/marks-report') ||
+                isAllowed('faculty_marks', '/dashboard/faculty/marks') ||
                 isAllowed('faculty_reports_logbook', '/dashboard/faculty/reports/logbook')) && (
                 <div className="space-y-1">
                   <button
@@ -1635,6 +1746,21 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                         >
                           <span className="w-1.5 h-1.5 rounded-full bg-[#0E9F6E]"></span>
                           <span>3. Academic Portfolio</span>
+                        </Link>
+                      )}
+
+                      {(isAllowed('faculty_reports_marks', '/dashboard/faculty/reports/marks-report') || isAllowed('faculty_reports', '/dashboard/faculty/reports') || isAllowed('faculty_marks', '/dashboard/faculty/marks')) && (
+                        <Link
+                          href="/dashboard/faculty/reports/marks-report"
+                          data-active={isLinkActive('/dashboard/faculty/reports/marks-report') ? 'true' : undefined}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all ${
+                            pathname === '/dashboard/faculty/reports/marks-report'
+                              ? 'font-black text-[#F36C21] bg-[#F36C21]/12 shadow-sm'
+                              : 'font-medium text-[#475467] dark:text-slate-300 hover:text-[#11141A] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5B4BFF]"></span>
+                          <span>4. Exam Marks Report (UT/MID)</span>
                         </Link>
                       )}
                     </div>
@@ -1943,13 +2069,14 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
               {(isAllowed('hod_faculty_reports', '/dashboard/faculty/reports') ||
                 isAllowed('hod_reports_attendance', '/dashboard/faculty/reports/attendance') ||
                 isAllowed('hod_reports_theory_result', '/dashboard/faculty/reports/theory-result') ||
+                isAllowed('hod_reports_marks', '/dashboard/hod/marks-report') ||
                 isAllowed('hod_reports_logbook', '/dashboard/faculty/reports/logbook')) && (
                 <div className="space-y-1">
                   <button
                     type="button"
                     onClick={() => setMisReportsOpen(!misReportsOpen)}
                     className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-r-xl font-bold transition-all group ${
-                      pathname?.startsWith('/dashboard/faculty/reports')
+                      pathname?.startsWith('/dashboard/faculty/reports') || pathname?.startsWith('/dashboard/hod/marks-report')
                         ? 'text-[#F36C21] bg-[#F36C21]/10 border-l-4 border-[#F36C21] shadow-xs'
                         : 'text-[#475467] dark:text-slate-300 hover:text-[#11141A] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 border-l-4 border-transparent'
                     }`}
@@ -2007,6 +2134,20 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                         >
                           <span className="w-1.5 h-1.5 rounded-full bg-[#0E9F6E]"></span>
                           <span>3. Academic Portfolio</span>
+                        </Link>
+                      )}
+                      {isAllowed('hod_reports_marks', '/dashboard/hod/marks-report') && (
+                        <Link
+                          href="/dashboard/hod/marks-report"
+                          data-active={isLinkActive('/dashboard/hod/marks-report') ? 'true' : undefined}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all ${
+                            pathname === '/dashboard/hod/marks-report'
+                              ? 'font-black text-[#F36C21] bg-[#F36C21]/12 shadow-sm'
+                              : 'font-medium text-[#475467] dark:text-slate-300 hover:text-[#11141A] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5B4BFF]"></span>
+                          <span>4. Dept Exam Marks Report</span>
                         </Link>
                       )}
                     </div>
@@ -2115,6 +2256,15 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
                   <span>Assessment & Q-Bank</span>
+                </Link>
+              )}
+
+              {(isAllowed('clerk_marks_report', '/dashboard/clerk/marks-report') || isAllowed('clerk_assessment', '/dashboard/clerk/assessment')) && (
+                <Link href="/dashboard/clerk/marks-report" data-active={isLinkActive('/dashboard/clerk/marks-report') ? 'true' : undefined} className={getLinkClass('/dashboard/clerk/marks-report')}>
+                  <svg className="w-4 h-4 shrink-0 transition-transform group-hover:scale-110 text-[#5B4BFF]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                  <span>Assessment Marks Report</span>
                 </Link>
               )}
 
@@ -2268,6 +2418,15 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
                   <span>Assessment & Tests</span>
+                </Link>
+              )}
+
+              {(isAllowed('student_marks', '/dashboard/student/marks') || isAllowed('student_assessment', '/dashboard/student/assessment') || isAllowed('student_reports_theory_result', '/dashboard/student/reports/theory-result')) && (
+                <Link href="/dashboard/student/marks" data-active={isLinkActive('/dashboard/student/marks') ? 'true' : undefined} className={getLinkClass('/dashboard/student/marks')}>
+                  <svg className="w-4 h-4 shrink-0 transition-transform group-hover:scale-110 text-[#00C48C]" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                  <span>Exam Marks & Results</span>
                 </Link>
               )}
 

@@ -40,6 +40,115 @@ export class AuthService {
     private readonly tenantSchemaService: TenantSchemaService,
   ) {}
 
+  private isValidBcryptHash(hash?: string | null): boolean {
+    const raw = String(hash || '').trim();
+    if (!raw) return false;
+    if (raw === '$2b$12$eImiTXuWVxfM37uY4JANjO5e.eZ.W8h8W/2i.tE8v9jX.') return false;
+    return /^\$2[aby]\$\d{2}\$.{53}$/.test(raw);
+  }
+
+  private async findUserOrProvisionStudentInSchema(schemaName: string, searchIdentifier: string): Promise<any | null> {
+    const selectUserSql = `
+      SELECT u.id, u.email, u.password_hash, u.role, u.assigned_roles, u.is_active, u.must_change_password,
+             u.failed_login_count, u.locked_until, u.last_login_at, u.usr_id, u.devicecd, u.loc_cd, u.department,
+             s.name AS student_name, s.registration_no, s.rollno,
+             s.course_cd, s.batch_cd, s.department_id AS student_department_id,
+             COALESCE(s.photo_url, CASE WHEN s.registration_no IS NOT NULL THEN CONCAT('https://myportal.srms.ac.in/SRMSERP/Registration/StudentDocument/1/', s.registration_no, '/', s.registration_no, '.JPG') ELSE NULL END, f.photo_url) AS photo_url,
+             f.id AS faculty_id, f.name AS faculty_name, f.emp_id, f.designation, f.specialization,
+             f.qualification, f.phone, f.gender, f.experience, f.joining_date, f.staff_type,
+             f.department_id, f.subject_id
+      FROM "${schemaName}".users u
+      LEFT JOIN "${schemaName}".students s ON s.user_id::text = u.id::text
+      LEFT JOIN "${schemaName}".faculty f ON f.user_id::text = u.id::text
+    `;
+
+    const directRows = await this.ds
+      .query(
+        `${selectUserSql}
+         WHERE LOWER(u.email) = $1
+            OR LOWER(COALESCE(u.username, '')) = $1
+            OR u.id::text = $1
+            OR LOWER(COALESCE(u.emp_id, '')) = $1
+            OR LOWER(COALESCE(s.registration_no, '')) = $1
+            OR LOWER(COALESCE(s.rollno, '')) = $1
+            OR LOWER(COALESCE(f.emp_id, '')) = $1
+            OR LOWER(COALESCE(u.usr_id, '')) = $1
+            OR LOWER(REGEXP_REPLACE(COALESCE(f.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g'))
+            OR LOWER(REGEXP_REPLACE(COALESCE(u.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g'))
+         ORDER BY
+           CASE
+             WHEN LOWER(COALESCE(s.registration_no, '')) = $1 OR LOWER(COALESCE(s.rollno, '')) = $1 THEN 0
+             WHEN LOWER(COALESCE(u.emp_id, '')) = $1 OR LOWER(COALESCE(f.emp_id, '')) = $1 OR LOWER(u.email) = $1 THEN 0
+             WHEN LOWER(REGEXP_REPLACE(COALESCE(f.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g')) THEN 1
+             ELSE 2
+           END,
+           u.created_at ASC
+         LIMIT 1`,
+        [searchIdentifier],
+      )
+      .catch(() => []);
+
+    if (directRows.length > 0) return directRows[0];
+
+    // Auto-link / provision login user if student exists in students table without a linked users record
+    const stuRows = await this.ds
+      .query(
+        `SELECT id, user_id, registration_no, rollno, name, is_active
+         FROM "${schemaName}".students
+         WHERE LOWER(COALESCE(registration_no, '')) = $1
+            OR LOWER(COALESCE(rollno, '')) = $1
+         LIMIT 1`,
+        [searchIdentifier],
+      )
+      .catch(() => []);
+
+    const stu = stuRows[0];
+    if (!stu || stu.is_active === false) return null;
+
+    const cleanSlug = schemaName.replace(/^tenant_/, '');
+    const idToken = String(stu.registration_no || stu.rollno || searchIdentifier).trim().toLowerCase();
+    const synthEmail = `${idToken}@${cleanSlug}.mederp.app`;
+
+    let linkedUserId = stu.user_id ? String(stu.user_id) : '';
+    if (linkedUserId) {
+      const existingById = await this.ds
+        .query(`SELECT id FROM "${schemaName}".users WHERE id::text = $1 LIMIT 1`, [linkedUserId])
+        .catch(() => []);
+      if (existingById.length === 0) linkedUserId = '';
+    }
+
+    if (!linkedUserId) {
+      const existingByEmail = await this.ds
+        .query(`SELECT id FROM "${schemaName}".users WHERE LOWER(email) = LOWER($1) LIMIT 1`, [synthEmail])
+        .catch(() => []);
+      if (existingByEmail.length > 0) {
+        linkedUserId = String(existingByEmail[0].id);
+      } else {
+        const ins = await this.ds
+          .query(
+            `INSERT INTO "${schemaName}".users (email, password_hash, role, is_active, onboarding_completed, must_change_password, created_at, updated_at)
+             VALUES ($1, NULL, 'STUDENT', true, true, true, NOW(), NOW())
+             RETURNING id`,
+            [synthEmail],
+          )
+          .catch(() => []);
+        if (ins.length > 0) linkedUserId = String(ins[0].id);
+      }
+    }
+
+    if (!linkedUserId) return null;
+
+    await this.ds
+      .query(`UPDATE "${schemaName}".students SET user_id = $1 WHERE id::text = $2`, [linkedUserId, String(stu.id)])
+      .catch(() => {});
+
+    const hydrated = await this.ds
+      .query(`${selectUserSql} WHERE u.id::text = $1 LIMIT 1`, [linkedUserId])
+      .catch(() => []);
+
+    return hydrated[0] || null;
+  }
+
   // ──────────────────────────────────────────────────────────────────────────
   // LOGIN
   // ──────────────────────────────────────────────────────────────────────────
@@ -167,6 +276,7 @@ export class AuthService {
              LEFT JOIN "${sName}".students s ON s.user_id::text = u.id::text
              LEFT JOIN "${sName}".faculty f ON f.user_id::text = u.id::text
              WHERE LOWER(u.email) = $1
+                OR LOWER(COALESCE(u.username, '')) = $1
                 OR LOWER(COALESCE(s.registration_no, '')) = $1
                 OR LOWER(COALESCE(s.rollno, '')) = $1
                 OR LOWER(COALESCE(u.emp_id, '')) = $1
@@ -174,7 +284,16 @@ export class AuthService {
              LIMIT 1`,
             [searchIdentifier],
           ).catch(() => []);
-          if (userMatch.length > 0) {
+          const studentOnlyMatch = userMatch.length > 0
+            ? userMatch
+            : await this.ds.query(
+                `SELECT id FROM "${sName}".students
+                 WHERE LOWER(COALESCE(registration_no, '')) = $1
+                    OR LOWER(COALESCE(rollno, '')) = $1
+                 LIMIT 1`,
+                [searchIdentifier],
+              ).catch(() => []);
+          if (studentOnlyMatch.length > 0) {
             let detectedSlug = sName.replace(/^tenant_/, '');
             if (detectedSlug === 'srms-cet') detectedSlug = 'srms-cet-bareilly';
             if (detectedSlug === 'srms-cetr') detectedSlug = 'srms-cetr-bareilly';
@@ -285,40 +404,7 @@ export class AuthService {
       } catch (err: any) {
         this.logger.warn(`Schema check bypassed for ${resolvedSlug}: ${err.message}`);
       }
-      const rows = await this.ds.query(
-        `SELECT u.id, u.email, u.password_hash, u.role, u.assigned_roles, u.is_active, u.must_change_password,
-                u.failed_login_count, u.locked_until, u.last_login_at, u.usr_id, u.devicecd, u.loc_cd, u.department,
-                s.name AS student_name, s.registration_no, s.rollno,
-                s.course_cd, s.batch_cd, s.department_id AS student_department_id,
-                COALESCE(s.photo_url, CASE WHEN s.registration_no IS NOT NULL THEN CONCAT('https://myportal.srms.ac.in/SRMSERP/Registration/StudentDocument/1/', s.registration_no, '/', s.registration_no, '.JPG') ELSE NULL END, f.photo_url) AS photo_url,
-                f.id AS faculty_id, f.name AS faculty_name, f.emp_id, f.designation, f.specialization,
-                f.qualification, f.phone, f.gender, f.experience, f.joining_date, f.staff_type,
-                f.department_id, f.subject_id
-         FROM "${schema}".users u
-         LEFT JOIN "${schema}".students s ON s.user_id::text = u.id::text
-         LEFT JOIN "${schema}".faculty f ON f.user_id::text = u.id::text
-         WHERE LOWER(u.email) = $1
-            OR LOWER(COALESCE(u.username, '')) = $1
-            OR u.id::text = $1
-            OR LOWER(COALESCE(u.emp_id, '')) = $1
-            OR LOWER(COALESCE(s.registration_no, '')) = $1
-            OR LOWER(COALESCE(s.rollno, '')) = $1
-            OR LOWER(COALESCE(f.emp_id, '')) = $1
-            OR LOWER(COALESCE(u.usr_id, '')) = $1
-            OR LOWER(REGEXP_REPLACE(COALESCE(f.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g'))
-            OR LOWER(REGEXP_REPLACE(COALESCE(u.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g'))
-         ORDER BY 
-           CASE 
-             WHEN LOWER(COALESCE(s.registration_no, '')) = $1 OR LOWER(COALESCE(s.rollno, '')) = $1 THEN 0
-             WHEN LOWER(COALESCE(u.emp_id, '')) = $1 OR LOWER(COALESCE(f.emp_id, '')) = $1 OR LOWER(u.email) = $1 THEN 0
-             WHEN LOWER(REGEXP_REPLACE(COALESCE(f.emp_id, ''), '[^a-zA-Z0-9]', '', 'g')) = LOWER(REGEXP_REPLACE($1, '[^a-zA-Z0-9]', '', 'g')) THEN 1
-             ELSE 2
-           END,
-           u.created_at ASC
-         LIMIT 1`,
-        [searchIdentifier],
-      );
-      user = rows[0];
+      user = await this.findUserOrProvisionStudentInSchema(schema, searchIdentifier);
 
       // Auto-recovery: If user is not found in the initial schema (e.g. user selected wrong college dropdown on login)
       if (!user && !explicitTenantProvided) {
@@ -329,31 +415,9 @@ export class AuthService {
           );
           for (const sr of schemaRows) {
             const sName = sr.schema_name;
-            const userMatch = await this.ds.query(
-              `SELECT u.id, u.email, u.password_hash, u.role, u.assigned_roles, u.is_active, u.must_change_password,
-                      u.failed_login_count, u.locked_until, u.last_login_at, u.usr_id, u.devicecd, u.loc_cd, u.department,
-                      s.name AS student_name, s.registration_no, s.rollno,
-                      s.course_cd, s.batch_cd, s.department_id AS student_department_id,
-                      COALESCE(s.photo_url, f.photo_url) AS photo_url,
-                      f.id AS faculty_id, f.name AS faculty_name, f.emp_id, f.designation, f.specialization,
-                      f.qualification, f.phone, f.gender, f.experience, f.joining_date, f.staff_type,
-                      f.department_id, f.subject_id
-               FROM "${sName}".users u
-               LEFT JOIN "${sName}".students s ON s.user_id::text = u.id::text
-               LEFT JOIN "${sName}".faculty f ON f.user_id::text = u.id::text
-               WHERE LOWER(u.email) = $1
-                  OR LOWER(COALESCE(u.username, '')) = $1
-                  OR u.id::text = $1
-                  OR LOWER(COALESCE(u.emp_id, '')) = $1
-                  OR LOWER(COALESCE(s.registration_no, '')) = $1
-                  OR LOWER(COALESCE(s.rollno, '')) = $1
-                  OR LOWER(COALESCE(f.emp_id, '')) = $1
-                  OR LOWER(COALESCE(u.usr_id, '')) = $1
-               LIMIT 1`,
-              [searchIdentifier],
-            ).catch(() => []);
-            if (userMatch.length > 0) {
-              user = userMatch[0];
+            const recoveredUser = await this.findUserOrProvisionStudentInSchema(sName, searchIdentifier);
+            if (recoveredUser) {
+              user = recoveredUser;
               schema = sName;
               resolvedSlug = sName.replace(/^tenant_/, '');
               this.logger.log(`Auto-recovered user ${searchIdentifier} to authentic tenant schema '${schema}'`);
@@ -556,7 +620,7 @@ export class AuthService {
 
     // ── 2. Local Database Password Check (if not authenticated remotely) ──
     if (!isValid && user) {
-      if (!user.is_active) {
+      if (user.is_active === false) {
         throw new ForbiddenException('Your account has been deactivated. Contact admin.');
       }
       if (user.locked_until && new Date(user.locked_until) > new Date()) {
@@ -564,12 +628,17 @@ export class AuthService {
         throw new ForbiddenException(`Account locked. Try again after ${unlockAt}`);
       }
 
-      const hasExistingPasswordHash = Boolean(user.password_hash && String(user.password_hash).trim().length > 10); if (hasExistingPasswordHash) {
-        isValid = await bcrypt.compare(dto.password, user.password_hash);
+      const hasValidHash = this.isValidBcryptHash(user.password_hash);
+      if (hasValidHash) {
+        isValid = await bcrypt.compare(dto.password, String(user.password_hash).trim());
       }
 
-      // Student default password fallback (registration number, roll number, or default)
-      if (!isValid && !hasExistingPasswordHash && (user.role === 'STUDENT' || user.role === UserRole.STUDENT || user.registration_no || user.rollno || isStudent)) {
+      // Student default password fallback (only when no real password hash has been set/changed yet)
+      if (
+        !isValid &&
+        !hasValidHash &&
+        (String(user.role || '').toUpperCase() === 'STUDENT' || Boolean(user.registration_no) || Boolean(user.rollno) || isStudent)
+      ) {
         const cleanPass = dto.password.trim().toLowerCase();
         const regNo = (user.registration_no || '').trim().toLowerCase();
         const rollNo = (user.rollno || '').trim().toLowerCase();
@@ -578,27 +647,28 @@ export class AuthService {
         if (
           (regNo && cleanPass === regNo) ||
           (rollNo && cleanPass === rollNo) ||
-          cleanPass === raw ||
-          cleanPass === '1' ||
-          cleanPass === '12345678' ||
-          cleanPass === '123456' ||
-          cleanPass === '1234' ||
-          cleanPass === 'student123' ||
-          cleanPass === 'srms@123' ||
-          cleanPass === 'password'
+          (raw && cleanPass === raw && (Boolean(regNo) || Boolean(rollNo))) ||
+          (isSrmsTenant && cleanPass === 'srms@123')
         ) {
           isValid = true;
-          // Auto-upgrade password hash in DB to the entered password
-          const newHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+          // Auto-upgrade to a valid 60-char bcrypt hash while flagging must_change_password = true
+          const newHash = await bcrypt.hash(dto.password.trim(), BCRYPT_ROUNDS);
           await this.ds.query(
-            `UPDATE "${schema}".users SET password_hash = $1, is_active = true, updated_at = NOW() WHERE id = $2`,
+            `UPDATE "${schema}".users SET password_hash = $1, is_active = true, must_change_password = true, updated_at = NOW() WHERE id = $2`,
             [newHash, user.id],
-          );
+          ).catch(() => {});
         }
       }
 
-      // Staff & Faculty default password fallback (Employee ID, 12345678, 123456, Temp@1234, password123, srms@123, faculty123, etc.)
-      if (!isValid && !hasExistingPasswordHash && (user.role === 'FACULTY' || user.role === UserRole.FACULTY || user.faculty_id || user.emp_id || dto.role?.toUpperCase() === 'FACULTY' || dto.role?.toUpperCase() === 'HOD' || dto.role?.toUpperCase() === 'DQAC' || dto.role?.toUpperCase() === 'CLERK' || dto.role?.toUpperCase() === 'WARDEN' || dto.role?.toUpperCase() === 'ADMIN' || dto.role?.toUpperCase() === 'COLLEGE_ADMIN')) {
+      // Staff & Faculty default password fallback (only when no valid hash exists yet)
+      if (
+        !isValid &&
+        !hasValidHash &&
+        (String(user.role || '').toUpperCase() === 'FACULTY' ||
+          user.faculty_id ||
+          user.emp_id ||
+          ['FACULTY', 'HOD', 'DQAC', 'CLERK', 'WARDEN', 'ADMIN', 'COLLEGE_ADMIN'].includes(dto.role?.toUpperCase() || ''))
+      ) {
         const cleanPass = dto.password.trim().toLowerCase();
         const empId = (user.emp_id || '').trim().toLowerCase();
         const raw = rawInput.trim().toLowerCase();
@@ -606,26 +676,17 @@ export class AuthService {
         if (
           (empId && cleanPass === empId) ||
           cleanPass === raw ||
-          cleanPass === '1' ||
           cleanPass === '12345678' ||
-          cleanPass === '123456' ||
-          cleanPass === '1234' ||
           cleanPass === 'temp@1234' ||
-          cleanPass === 'password123' ||
-          cleanPass === 'srms@123' ||
-          cleanPass === 'faculty123' ||
-          cleanPass === 'admin123' ||
-          cleanPass === 'admin@123' ||
-          cleanPass === 'password'
+          (isSrmsTenant && cleanPass === 'srms@123')
         ) {
           isValid = true;
-          // Auto-upgrade password hash in DB to the entered password
-          const newHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+          const newHash = await bcrypt.hash(dto.password.trim(), BCRYPT_ROUNDS);
           const preserveRole = user.role || 'FACULTY';
           await this.ds.query(
             `UPDATE "${schema}".users SET password_hash = $1, is_active = true, updated_at = NOW() WHERE id = $2`,
             [newHash, user.id],
-          );
+          ).catch(() => {});
           user.role = preserveRole;
         }
       }
@@ -744,9 +805,7 @@ export class AuthService {
       }
       // 2. STUDENT ACCOUNTS: Strictly Student only
       else if (primaryUserRole === 'STUDENT' || (userAllowedRoles.has('STUDENT') && userAllowedRoles.size === 1)) {
-        if (requestedRole !== 'STUDENT') {
-          user.role = UserRole.STUDENT;
-        }
+        user.role = UserRole.STUDENT;
       }
       // 3. STAFF / FACULTY / ADMIN / CLERK / WARDEN ROLE VALIDATION
       else {
@@ -1318,7 +1377,7 @@ export class AuthService {
       }
       return {
         id: saUser?.id || payload.sub || '00000000-0000-0000-0000-000000000001',
-        email: saUser?.email || payload.email || 'nornx@mederp.app',
+        email: saUser?.email || payload.email || null,
         name: saUser?.name || 'Platform Owner',
         role: UserRole.SUPER_ADMIN,
         isOwner: true,

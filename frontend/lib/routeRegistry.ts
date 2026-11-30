@@ -107,6 +107,11 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
     { role: 'ADMIN', menuKey: 'admin_reports_theory_result', parentKey: 'admin_reports', label: 'Theory Result Card' },
     { role: 'ADMIN', menuKey: 'admin_reports', label: 'MIS Reports Center' },
   ],
+  '/dashboard/admin/reports/marks-report': [
+    { role: 'ADMIN', menuKey: 'admin_reports_marks_report', parentKey: 'admin_reports', label: 'Assessment Marks Report' },
+    { role: 'ADMIN', menuKey: 'admin_assessment_marks', label: 'Assessment & Marks Entry' },
+    { role: 'ADMIN', menuKey: 'admin_reports', label: 'MIS Reports Center' },
+  ],
   '/dashboard/admin/repository': [
     { role: 'ADMIN', menuKey: 'admin_repository', label: 'Academic Repository' },
   ],
@@ -138,6 +143,10 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
     { role: 'CLERK', menuKey: 'clerk_overview', label: 'Clerk Data Entry' },
   ],
   '/dashboard/clerk/assessment': [
+    { role: 'CLERK', menuKey: 'clerk_assessment', label: 'Assessment & Marks Entry' },
+  ],
+  '/dashboard/clerk/marks-report': [
+    { role: 'CLERK', menuKey: 'clerk_marks_report', label: 'Marks Evaluation Report' },
     { role: 'CLERK', menuKey: 'clerk_assessment', label: 'Assessment & Marks Entry' },
   ],
   '/dashboard/clerk/attendance': [
@@ -271,6 +280,11 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
     { role: 'FACULTY', menuKey: 'faculty_reports_theory_result', parentKey: 'faculty_reports', label: 'Theory Result Card' },
     { role: 'FACULTY', menuKey: 'faculty_reports', label: 'MIS Reports' },
   ],
+  '/dashboard/faculty/reports/marks-report': [
+    { role: 'FACULTY', menuKey: 'faculty_reports_marks_report', parentKey: 'faculty_reports', label: 'Assessment Marks Report' },
+    { role: 'FACULTY', menuKey: 'faculty_assessment', label: 'Assessment & Marks' },
+    { role: 'FACULTY', menuKey: 'faculty_reports', label: 'MIS Reports' },
+  ],
   '/dashboard/faculty/repository': [
     { role: 'FACULTY', menuKey: 'faculty_repository', label: 'Academic Repository' },
   ],
@@ -306,6 +320,10 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
   ],
   '/dashboard/hod/chat': [
     { role: 'HOD', menuKey: 'hod_chat', label: 'HOD Chat' },
+  ],
+  '/dashboard/hod/marks-report': [
+    { role: 'HOD', menuKey: 'hod_marks_report', label: 'Course Assessment Marks Report' },
+    { role: 'HOD', menuKey: 'hod_overview', label: 'HOD Department Overview' },
   ],
   '/dashboard/admin/qp-print': [
     { role: 'ADMIN', menuKey: 'admin_qp_print', label: 'QP Print Center' },
@@ -399,14 +417,23 @@ export const ROUTE_REGISTRY: Record<string, RoutePermissionConfig[]> = {
   '/dashboard/owner/data-cleaner': [
     { role: 'SUPERADMIN', menuKey: 'superadmin_overview', label: 'Data Cleaner' },
   ],
+  '/dashboard/superadmin': [
+    { role: 'SUPERADMIN', menuKey: 'superadmin_overview', label: 'SuperAdmin Portal' },
+  ],
   '/dashboard/superadmin/clean-data': [
     { role: 'SUPERADMIN', menuKey: 'superadmin_clean_data', label: 'Clean Data' },
+  ],
+  '/dashboard/superadmin/db-sync': [
+    { role: 'SUPERADMIN', menuKey: 'superadmin_db_sync', label: 'Local ↔ Live DB Sync & Backups' },
   ],
   '/dashboard/superadmin/firms': [
     { role: 'SUPERADMIN', menuKey: 'superadmin_firms', label: 'Firms Registry' },
   ],
   '/dashboard/superadmin/firms/register': [
     { role: 'SUPERADMIN', menuKey: 'superadmin_firms_register', label: 'Register New Firm' },
+  ],
+  '/dashboard/superadmin/licensing': [
+    { role: 'SUPERADMIN', menuKey: 'superadmin_firms', label: 'Firms & Licensing' },
   ],
 };
 
@@ -427,7 +454,7 @@ export function normalizePathname(pathname: string): string {
  * Key: `${tenantSlug}:${role}`
  */
 const permissionsMemoryCache: Record<string, { keys: Set<string>; timestamp: number }> = {};
-const CACHE_TTL_MS = 60 * 1000; // 1 minute in-memory cache
+const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes cache so route switches stay instant (invalidated on permissionsUpdated/tenantChange/storage)
 
 /**
  * Expands enabled keys with standard aliases and normalized forms.
