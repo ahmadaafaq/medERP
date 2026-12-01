@@ -47,9 +47,10 @@ services:
       BACKEND_INTERNAL_URL: ${BACKEND_INTERNAL_URL:-http://backend:8081/api/v1/:path*}
       BACKEND_BASE_URL: ${BACKEND_BASE_URL:-http://backend:8081}
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
-      - '127.0.0.1:3000:3000'
+      - '3000:3000'
 
 volumes:
   backend_uploads:
