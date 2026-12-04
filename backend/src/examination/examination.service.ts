@@ -1,5 +1,14 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
 import { TenantSchemaService } from '../database/tenant-schema.service';
+import {
+  resolvePrimaryRegNo,
+  detectExcelBaseColumns,
+  createCohortStudentResolver,
+  cleanSubjectAddInfo,
+  formatSubjectHeaderLabel,
+  buildSubjectLookupMap,
+  resolveSubjectFromExcelHeader,
+} from '../common/utils/student-identifier.util';
 import * as XLSX from 'xlsx';
 import type * as ExcelJS from 'exceljs';
 import { CreateExamPaperDto, SubmitResultDto } from './dto/examination.dto';
@@ -20,7 +29,7 @@ import {
 export class ExaminationService {
   private readonly logger = new Logger(ExaminationService.name);
 
-  constructor(private readonly tenantSchemaService: TenantSchemaService) {}
+  constructor(private readonly tenantSchemaService: TenantSchemaService) { }
 
   async createPaper(tenantSlug: string, dto: CreateExamPaperDto, user?: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
@@ -48,7 +57,7 @@ export class ExaminationService {
         if (foundDept && foundDept.length > 0) {
           validDeptId = foundDept[0].id;
         }
-      } catch {}
+      } catch { }
     }
 
     // FIX: If department_id is still not resolved, fall back to the creating faculty's department_id.
@@ -63,10 +72,10 @@ export class ExaminationService {
         if (facRows && facRows.length > 0 && facRows[0].department_id) {
           validDeptId = facRows[0].department_id;
         }
-      } catch {}
+      } catch { }
     }
 
-        // Resolve Subject UUID if non-UUID code is provided
+    // Resolve Subject UUID if non-UUID code is provided
     let validSubjId = dto.subjectId && this.isUUID(dto.subjectId) ? dto.subjectId : null;
     let subjRow: any = null;
     try {
@@ -82,7 +91,7 @@ export class ExaminationService {
           subjRow = foundSubj[0];
         }
       }
-    } catch {}
+    } catch { }
 
     if (subjRow) {
       if (!finalCourseCd && subjRow.course_cd) finalCourseCd = String(subjRow.course_cd);
@@ -106,7 +115,7 @@ export class ExaminationService {
         if (foundBatch && foundBatch.length > 0) {
           validBatchId = foundBatch[0].id;
         }
-      } catch {}
+      } catch { }
     }
 
     try {
@@ -696,7 +705,7 @@ export class ExaminationService {
       whereClauses.push(`p.colg_cd = $${pIdx++}`);
       params.push(filters.colgCd);
     }
-        if (filters?.subjectId) {
+    if (filters?.subjectId) {
       whereClauses.push(`(p.subject_id::text = $${pIdx} OR s.code = $${pIdx} OR s.id::text = $${pIdx} OR s2.code = $${pIdx} OR p.code ILIKE ($${pIdx} || '%'))`);
       params.push(filters.subjectId);
       pIdx++;
@@ -800,7 +809,7 @@ export class ExaminationService {
         } else {
           // Strictly creator-only for faculties
           const isCreator = (paper.created_by && userId && String(paper.created_by) === String(userId)) ||
-                            (paper.faculty_id && userId && String(paper.faculty_id) === String(userId));
+            (paper.faculty_id && userId && String(paper.faculty_id) === String(userId));
           if (!isCreator) {
             throw new BadRequestException('Confidentiality violation: You are not authorized to view a question paper prepared by another faculty member.');
           }
@@ -924,8 +933,8 @@ export class ExaminationService {
 
       const hasChoiceRules = Array.isArray(paperSections) && paperSections.some(
         s => (Array.isArray(s.choiceGroups) && s.choiceGroups.length > 0) ||
-             s.attemptRule === 'CHOICE' ||
-             (Number(s.requiredToAttempt) > 0 && Number(s.requiredToAttempt) < (s.questions?.length || 0))
+          s.attemptRule === 'CHOICE' ||
+          (Number(s.requiredToAttempt) > 0 && Number(s.requiredToAttempt) < (s.questions?.length || 0))
       );
 
       if (hasChoiceRules) {
@@ -1047,7 +1056,7 @@ export class ExaminationService {
            ALTER TABLE student_results ADD COLUMN IF NOT EXISTS percentage NUMERIC(6,2);
            CREATE UNIQUE INDEX IF NOT EXISTS uq_student_results_stud_paper_attempt ON student_results (student_id, paper_id, attempt_number);`
         );
-      } catch (e) {}
+      } catch (e) { }
 
       const res = await this.tenantSchemaService.queryInTenant(
         slug,
@@ -2018,8 +2027,8 @@ export class ExaminationService {
   }
 
   async getPendingQPForHod(
-    tenantSlug: string, 
-    departmentId?: string, 
+    tenantSlug: string,
+    departmentId?: string,
     statusFilter?: string,
     userContext?: { userId?: string; empId?: string; courseCd?: string; user?: any },
   ) {
@@ -2261,7 +2270,7 @@ export class ExaminationService {
   }
 
   async getApprovedPapers(
-    tenantSlug: string, 
+    tenantSlug: string,
     departmentId?: string,
     userContext?: { userId?: string; empId?: string; courseCd?: string; user?: any },
   ) {
@@ -2291,9 +2300,9 @@ export class ExaminationService {
         deptFilter = `AND (${subConditions.join(' OR ')})`;
       } else if (scope.isRestricted) {
         deptFilter = `AND 1 = 0`;
-      } else if (departmentId && this.isUUID(departmentId)) { 
-        deptFilter = `AND p.department_id::text = $1`; 
-        params.push(departmentId); 
+      } else if (departmentId && this.isUUID(departmentId)) {
+        deptFilter = `AND p.department_id::text = $1`;
+        params.push(departmentId);
       }
 
       return await this.tenantSchemaService.queryInTenant(
@@ -2357,7 +2366,7 @@ export class ExaminationService {
         ALTER TABLE "${schema}".timetable_drafts ADD COLUMN IF NOT EXISTS section VARCHAR(50);
         ALTER TABLE "${schema}".timetable_drafts ADD COLUMN IF NOT EXISTS week_start DATE;
         ALTER TABLE "${schema}".timetable_drafts ADD COLUMN IF NOT EXISTS week_end DATE;
-      `).catch(() => {});
+      `).catch(() => { });
       await this.tenantSchemaService.getDataSource().query(`
         CREATE TABLE IF NOT EXISTS public.timetable_drafts (
           id             UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2388,7 +2397,7 @@ export class ExaminationService {
         ALTER TABLE public.timetable_drafts ADD COLUMN IF NOT EXISTS section VARCHAR(50);
         ALTER TABLE public.timetable_drafts ADD COLUMN IF NOT EXISTS week_start DATE;
         ALTER TABLE public.timetable_drafts ADD COLUMN IF NOT EXISTS week_end DATE;
-      `).catch(() => {});
+      `).catch(() => { });
     } catch (e: any) {
       this.logger.warn(`ensureTimetableDraftsTable: ${e.message}`);
     }
@@ -2412,7 +2421,7 @@ export class ExaminationService {
         if (foundDept && foundDept.length > 0) {
           validDeptId = foundDept[0].id;
         }
-      } catch {}
+      } catch { }
     }
     if (!validDeptId && createdBy && this.isUUID(createdBy)) {
       try {
@@ -2424,7 +2433,7 @@ export class ExaminationService {
         if (facRows && facRows.length > 0 && facRows[0].department_id) {
           validDeptId = facRows[0].department_id;
         }
-      } catch {}
+      } catch { }
     }
 
     try {
@@ -2468,7 +2477,7 @@ export class ExaminationService {
           ],
         );
         if (updateRes && updateRes.length > 0) {
-          this.dispatchTimetableScheduleNotifications(slug, updateRes[0]).catch(() => {});
+          this.dispatchTimetableScheduleNotifications(slug, updateRes[0]).catch(() => { });
           return updateRes[0];
         }
       }
@@ -2498,7 +2507,7 @@ export class ExaminationService {
         ],
       );
       const saved = res[0] || { success: true };
-      this.dispatchTimetableScheduleNotifications(slug, saved).catch(() => {});
+      this.dispatchTimetableScheduleNotifications(slug, saved).catch(() => { });
       return saved;
     } catch (err: any) {
       this.logger.warn(`createTimetableDraft: ${err.message}`);
@@ -2531,7 +2540,7 @@ export class ExaminationService {
         [draftId],
       );
       const submitted = res[0] || { success: true, message: 'Submitted for HOD approval' };
-      this.dispatchTimetableScheduleNotifications(slug, submitted).catch(() => {});
+      this.dispatchTimetableScheduleNotifications(slug, submitted).catch(() => { });
       return submitted;
     } catch { return { success: true, message: 'Submitted for HOD approval' }; }
   }
@@ -2551,7 +2560,7 @@ export class ExaminationService {
   }
 
   async getPendingTimetableForHod(
-    tenantSlug: string, 
+    tenantSlug: string,
     departmentId?: string,
     userContext?: { userId?: string; empId?: string; courseCd?: string; user?: any },
   ) {
@@ -2593,9 +2602,9 @@ export class ExaminationService {
         )`;
       } else if (scope.isRestricted) {
         deptFilter = `AND 1 = 0`;
-      } else if (departmentId && this.isUUID(departmentId)) { 
-        deptFilter = `AND department_id::text = $2`; 
-        params.push(departmentId); 
+      } else if (departmentId && this.isUUID(departmentId)) {
+        deptFilter = `AND department_id::text = $2`;
+        params.push(departmentId);
       }
 
       return await this.tenantSchemaService.queryInTenant(
@@ -2683,7 +2692,7 @@ export class ExaminationService {
             slug,
             `DELETE FROM timetable_slots WHERE draft_id = $1::uuid`,
             [dto.draftId],
-          ).catch(() => {});
+          ).catch(() => { });
 
           for (const sl of slots) {
             try {
@@ -3003,7 +3012,7 @@ export class ExaminationService {
       ],
     );
     const created = res[0] || { success: true };
-    this.dispatchTimetableScheduleNotifications(slug, created).catch(() => {});
+    this.dispatchTimetableScheduleNotifications(slug, created).catch(() => { });
     return created;
   }
 
@@ -3037,7 +3046,7 @@ export class ExaminationService {
         );
         ALTER TABLE "${schema}".notifications ADD COLUMN IF NOT EXISTS category TEXT;
         ALTER TABLE "${schema}".notifications ADD COLUMN IF NOT EXISTS body TEXT;
-      `).catch(() => {});
+      `).catch(() => { });
 
       const facMap = new Map<string, { facultyId: string; facultyEmpId: string; facultyName: string; slots: any[]; subjects: Set<string> }>();
       for (const s of slots) {
@@ -3077,7 +3086,7 @@ export class ExaminationService {
               `INSERT INTO notifications (id, recipient_id, title, message, body, type, category, is_read, created_at)
                VALUES (gen_random_uuid(), $1, $2, $3, $3, 'warning', 'timetable', false, NOW())`,
               [recId, title, message],
-            ).catch(() => {});
+            ).catch(() => { });
           }
         }
       }
@@ -3097,13 +3106,13 @@ export class ExaminationService {
           `INSERT INTO notifications (id, recipient_id, title, message, body, type, category, is_read, created_at)
            VALUES (gen_random_uuid(), 'HOD', $1, $2, $2, 'info', 'timetable', false, NOW())`,
           [hodTitle, hodMsg],
-        ).catch(() => {});
+        ).catch(() => { });
         await this.tenantSchemaService.queryInTenant(
           slug,
           `INSERT INTO notifications (id, recipient_id, title, message, body, type, category, is_read, created_at)
            VALUES (gen_random_uuid(), 'ALL_HODS', $1, $2, $2, 'info', 'timetable', false, NOW())`,
           [hodTitle, hodMsg],
-        ).catch(() => {});
+        ).catch(() => { });
       }
     } catch (err: any) {
       this.logger.warn(`dispatchTimetableScheduleNotifications error: ${err.message}`);
@@ -3284,9 +3293,9 @@ export class ExaminationService {
     const list = Array.isArray(rawExams)
       ? rawExams
       : String(rawExams || 'UT')
-          .split(',')
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean);
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
     const unique = Array.from(new Set(list.filter((e) => allowed.includes(e))));
     return unique.length > 0 ? unique : ['UT'];
   }
@@ -3300,7 +3309,7 @@ export class ExaminationService {
         const v = Number(obj?.[k]);
         if (!isNaN(v) && v > 0) defaults[k] = v;
       }
-    } catch {}
+    } catch { }
     return defaults;
   }
 
@@ -3325,7 +3334,7 @@ export class ExaminationService {
          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
          CONSTRAINT uq_exam_marks_bulk UNIQUE (student_id, subject_id, exam_type, sem_cd)
        )`,
-    ).catch(() => {});
+    ).catch(() => { });
   }
 
   async getExcelMarksPreview(tenantSlug: string, query: any) {
@@ -3399,12 +3408,16 @@ export class ExaminationService {
     // 4. Fetch Subjects from Subject Master
     const allSubjects = await ds
       .query(
-        `SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+        `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
       )
       .catch(() =>
         ds
-          .query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
-          .catch(() => []),
+          .query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+          .catch(() =>
+            ds
+              .query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+              .catch(() => []),
+          ),
       );
 
     const allOfferings = await ds
@@ -3509,8 +3522,8 @@ export class ExaminationService {
         return true;
       })
       .sort((a: any, b: any) => {
-        const ka = String(a.rollno || a.registration_no || a.name || '').toLowerCase();
-        const kb = String(b.rollno || b.registration_no || b.name || '').toLowerCase();
+        const ka = String(resolvePrimaryRegNo(a) || a.name || '').toLowerCase();
+        const kb = String(resolvePrimaryRegNo(b) || b.name || '').toLowerCase();
         return ka.localeCompare(kb, undefined, { numeric: true });
       });
 
@@ -3558,11 +3571,15 @@ export class ExaminationService {
 
       const overallPct = totalMax > 0 ? Number(((totalObt / totalMax) * 100).toFixed(1)) : null;
 
+      const regVal = resolvePrimaryRegNo(st);
+
       return {
         sl_no: idx + 1,
         id: st.id,
-        roll_no: (st.rollno && String(st.rollno).trim()) || (st.registration_no && String(st.registration_no).trim()) || '',
-        registration_no: st.registration_no || '',
+        reg_no: regVal,
+        roll_no: regVal,
+        registration_no: st.registration_no || regVal,
+        university_roll_no: st.rollno || '',
         student_name: st.name || 'Student',
         colg_cd: colgCd,
         course_cd: courseCd || st.course_cd || '',
@@ -3590,6 +3607,7 @@ export class ExaminationService {
       subjects: matchedSubjects.map((s: any) => ({
         id: s.id,
         code: s.code || s.id,
+        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
         name: s.name || s.code,
       })),
       students: formattedStudents,
@@ -3608,7 +3626,7 @@ export class ExaminationService {
       views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
     });
 
-    const baseHeaders = ['sl_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const examColors: Record<string, string> = {
       UT: 'FF4F46E5',
@@ -3657,19 +3675,18 @@ export class ExaminationService {
       const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
       const subjEndCol = subjStartCol + colsPerSubject - 1;
       const colorArgb = subjectColors[sIdx % subjectColors.length];
-      const subjNameLower = String(subj.name || subj.code || '').trim().toLowerCase();
       const subjCode = String(subj.code || '').trim();
+      const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subjCode);
 
       const topCell = r1.getCell(subjStartCol);
-      topCell.value =
-        subjNameLower && subjNameLower !== subjCode.toLowerCase()
-          ? {
-              richText: [
-                { text: `${subjNameLower}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
-                { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
-              ],
-            }
-          : subjCode;
+      topCell.value = topLabel
+        ? {
+          richText: [
+            { text: `${topLabel}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
+            { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
+          ],
+        }
+        : subjCode;
 
       if (subjEndCol > subjStartCol) {
         ws.mergeCells(1, subjStartCol, 1, subjEndCol);
@@ -3716,10 +3733,12 @@ export class ExaminationService {
       const isEven = rowIdx % 2 === 1;
       const rowBg = isEven ? 'FFF8FAFC' : 'FFFFFFFF';
 
-      const vals = [st.sl_no, st.roll_no, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
+      const vals = [st.sl_no, regVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = v;
+        c.value = cIdx === 1 ? String(v ?? '') : v;
+        if (cIdx === 1) c.numFmt = '@';
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
         c.font = { name: 'Calibri', size: 10, bold: cIdx === 1 || cIdx === 2, color: { argb: 'FF1E293B' } };
         c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
@@ -3753,9 +3772,15 @@ export class ExaminationService {
     baseWidths.forEach((w, idx) => {
       ws.getColumn(idx + 1).width = w;
     });
-    for (let c = baseHeaders.length + 1; c <= baseHeaders.length + subjects.length * colsPerSubject; c++) {
-      ws.getColumn(c).width = 10;
-    }
+    subjects.forEach((subj: any, sIdx: number) => {
+      const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
+      const labelLen = Math.max(topLabel.length, String(subj.code || '').length + 2);
+      const colW = Math.max(10, Math.min(18, Math.ceil(labelLen / Math.max(1, colsPerSubject)) + 2));
+      const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
+      for (let c = subjStartCol; c < subjStartCol + colsPerSubject; c++) {
+        ws.getColumn(c).width = colW;
+      }
+    });
 
     const outBuf = await wb.xlsx.writeBuffer();
     const buffer = Buffer.from(outBuf as ArrayBuffer);
@@ -3790,46 +3815,96 @@ export class ExaminationService {
     const row1 = rows[0] || [];
     const row2 = rows[1] || [];
     const row3 = rows[2] || [];
+    const cols = detectExcelBaseColumns(row1);
+
+    const dataRows = rows
+      .slice(3)
+      .filter((r) => r && (String(r[cols.regCol] ?? '').trim() || String(r[cols.nameCol] ?? '').trim()));
+    if (dataRows.length === 0) {
+      throw new BadRequestException('No student rows found in Excel file.');
+    }
+
+    const sampleRow = dataRows[0];
+    const courseCd = String(sampleRow[cols.courseCol] || body.courseCd || '').trim();
+    const rawBranchCd = String(sampleRow[cols.branchCol] || body.branchCd || '').trim();
+    const rawBatchCd = String(sampleRow[cols.batchCol] || body.batchId || '').trim();
+    const semCd = String(sampleRow[cols.semCol] || body.semester || '1').replace(/\D/g, '').trim() || '1';
+    const secCd = String(sampleRow[cols.secCol] || body.section || 'ALL').trim() || 'ALL';
 
     const ds = this.tenantSchemaService.getDataSource();
-    const [allSubjects, allStudents] = await Promise.all([
-      ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => []),
-      ds.query(`SELECT id, rollno, registration_no, name FROM "${schema}".students`).catch(() => []),
+    const [allSubjects, allStudents, deptRows, batchRows] = await Promise.all([
+      ds
+        .query(`SELECT id, code, name, sub_addinfo FROM "${schema}".subjects`)
+        .catch(() => ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
+      ds
+        .query(
+          `SELECT DISTINCT ON (s.id)
+                  s.id, s.rollno, s.registration_no, s.name,
+                  COALESCE(sa.course_code, s.course_cd) AS course_cd,
+                  sa.course_id::text AS sa_course_id,
+                  COALESCE(sa.branch_id::text, s.branch_id::text) AS branch_id,
+                  sa.branch_code AS sa_branch_code,
+                  sa.branch_name AS sa_branch_name,
+                  s.department_id::text AS department_id,
+                  COALESCE(sa.batch_id::text, s.batch_id::text) AS batch_id,
+                  COALESCE(sa.batch_code, s.batch_cd) AS batch_cd,
+                  s.admission_year::text AS admission_year
+           FROM "${schema}".students s
+           LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
+           ORDER BY s.id`,
+        )
+        .catch(() =>
+          ds.query(`SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, admission_year FROM "${schema}".students`).catch(() => []),
+        ),
+      rawBranchCd && rawBranchCd.toUpperCase() !== 'ALL'
+        ? ds
+          .query(
+            `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
+            [rawBranchCd],
+          )
+          .catch(() => [])
+        : Promise.resolve([]),
+      rawBatchCd && rawBatchCd.toUpperCase() !== 'ALL'
+        ? ds
+          .query(
+            `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
+            [rawBatchCd],
+          )
+          .catch(() => [])
+        : Promise.resolve([]),
     ]);
 
-    const subjectByCode = new Map<string, any>();
-    for (const s of allSubjects) {
-      if (s.code) subjectByCode.set(String(s.code).trim().toUpperCase(), s);
-      if (s.id) subjectByCode.set(String(s.id).trim().toUpperCase(), s);
-    }
+    const branchCd = deptRows[0]?.branch_cd || deptRows[0]?.code || rawBranchCd;
+    const deptId = deptRows[0]?.id || '';
+    const deptName = deptRows[0]?.name || '';
+    const batchCd = batchRows[0]?.batch_cd || batchRows[0]?.code || rawBatchCd;
+    const batchUuid = batchRows[0]?.id || '';
+    const batchYear = String(batchRows[0]?.year || '').trim();
 
-    const studentByRoll = new Map<string, any>();
-    const studentByName = new Map<string, any>();
-    for (const st of allStudents) {
-      if (st.rollno) studentByRoll.set(String(st.rollno).trim().toUpperCase(), st);
-      if (st.registration_no) studentByRoll.set(String(st.registration_no).trim().toUpperCase(), st);
-      if (st.name) studentByName.set(String(st.name).trim().toLowerCase(), st);
-    }
+    const subjectByCode = buildSubjectLookupMap(allSubjects);
 
-    // Parse column pairs starting at index 9 (carry forward merged subject code from row1)
+    const studentResolver = createCohortStudentResolver(allStudents, {
+      courseCd,
+      branchCd,
+      batchCd,
+      batchUuid,
+      batchYear,
+      deptId,
+      deptName,
+    });
+
+    // Parse column pairs starting at subjectStartCol (carry forward merged subject code from row1)
     let activeSubjHeader = '';
     const markCols: Array<{ subj: any; examType: string; obtCol: number; totCol: number }> = [];
     const allowedExams = new Set(['UT', 'MID', 'PREU', 'EXTU']);
 
-    for (let c = 9; c < Math.max(row1.length, row2.length, row3.length); c += 2) {
+    for (let c = cols.subjectStartCol; c < Math.max(row1.length, row2.length, row3.length); c += 2) {
       const r1Val = String(row1[c] || '').trim();
       if (r1Val) activeSubjHeader = r1Val;
       const examVal = String(row2[c] || '').trim().toUpperCase();
       if (!activeSubjHeader || !allowedExams.has(examVal)) continue;
 
-      const parts = activeSubjHeader.split(/[\r\n]+/).map((p) => p.trim()).filter(Boolean);
-      let subj = subjectByCode.get(activeSubjHeader.toUpperCase());
-      if (!subj) {
-        for (const part of parts) {
-          subj = subjectByCode.get(part.toUpperCase());
-          if (subj) break;
-        }
-      }
+      const subj = resolveSubjectFromExcelHeader(activeSubjHeader, subjectByCode);
       if (!subj) continue;
 
       markCols.push({ subj, examType: examVal, obtCol: c, totCol: c + 1 });
@@ -3839,30 +3914,19 @@ export class ExaminationService {
       throw new BadRequestException('No valid Subject + Exam Type (UT/MID/PREU/EXTU) columns found. Please use the downloaded Excel template.');
     }
 
-    const dataRows = rows.slice(3).filter((r) => r && (String(r[1] || '').trim() || String(r[2] || '').trim()));
-    if (dataRows.length === 0) {
-      throw new BadRequestException('No student rows found in Excel file.');
-    }
-
-    const sampleRow = dataRows[0];
-    const courseCd = String(sampleRow[4] || body.courseCd || '').trim();
-    const branchCd = String(sampleRow[5] || body.branchCd || '').trim();
-    const batchCd = String(sampleRow[6] || body.batchId || '').trim();
-    const semCd = String(sampleRow[7] || body.semester || '1').replace(/\D/g, '').trim() || '1';
-    const secCd = String(sampleRow[8] || body.section || 'ALL').trim() || 'ALL';
     const userId = user?.id || user?.sub || null;
     const markedBy = userId && this.isUUID(userId) ? userId : null;
 
     let recordsSaved = 0;
     let recordsUnchanged = 0;
     const matchedStudents = new Set<string>();
-    const unmatchedRollNos: string[] = [];
+    const unmatchedRegNos: string[] = [];
     const fallbackTotals = this.parseExamTotals(body?.examTotals);
 
     for (const mc of markCols) {
       for (const r of dataRows) {
-        const rollStr = String(r[1] || '').trim();
-        const nameStr = String(r[2] || '').trim();
+        const regStr = String(r[cols.regCol] ?? '').trim();
+        const nameStr = String(r[cols.nameCol] ?? '').trim();
         const rawObt = String(r[mc.obtCol] ?? '').trim();
         const rawTot = String(r[mc.totCol] ?? '').trim();
         if (rawObt === '') continue;
@@ -3871,11 +3935,9 @@ export class ExaminationService {
         const totVal = rawTot !== '' ? parseFloat(rawTot) : fallbackTotals[mc.examType];
         if (isNaN(obtVal) || isNaN(totVal) || totVal <= 0) continue;
 
-        const st =
-          (rollStr && studentByRoll.get(rollStr.toUpperCase())) ||
-          (nameStr && studentByName.get(nameStr.toLowerCase()));
+        const st = studentResolver.resolve(regStr, nameStr);
         if (!st) {
-          if (rollStr && !unmatchedRollNos.includes(rollStr)) unmatchedRollNos.push(rollStr);
+          if (regStr && !unmatchedRegNos.includes(regStr)) unmatchedRegNos.push(regStr);
           continue;
         }
 
@@ -3946,7 +4008,8 @@ export class ExaminationService {
         recordsSaved,
         recordsUnchanged,
         studentsMatched: matchedStudents.size,
-        unmatchedRollNos,
+        unmatchedRegNos,
+        unmatchedRollNos: unmatchedRegNos,
       },
     };
   }
@@ -3959,11 +4022,11 @@ export class ExaminationService {
     if (pct === null || isNaN(pct)) return { grade: '-', status: 'PENDING' };
     const grade =
       pct >= 90 ? 'O' :
-      pct >= 80 ? 'A+' :
-      pct >= 70 ? 'A' :
-      pct >= 60 ? 'B+' :
-      pct >= 50 ? 'B' :
-      pct >= 40 ? 'P' : 'F';
+        pct >= 80 ? 'A+' :
+          pct >= 70 ? 'A' :
+            pct >= 60 ? 'B+' :
+              pct >= 50 ? 'B' :
+                pct >= 40 ? 'P' : 'F';
     return {
       grade,
       status: pct >= 40 ? 'PASS' : 'NEEDS_IMPROVEMENT',
@@ -4296,6 +4359,7 @@ export class ExaminationService {
         .query(
           `SELECT m.id, m.student_id::text AS student_id, m.subject_id::text AS subject_id,
                   COALESCE(NULLIF(sub.code, ''), m.subject_code, m.subject_id::text) AS subject_code,
+                  COALESCE(NULLIF(sub.sub_addinfo, ''), '') AS subject_addinfo,
                   COALESCE(sub.name, m.subject_code, 'Subject') AS subject_name,
                   m.exam_type, m.obt_marks, m.total_marks,
                   COALESCE(m.sem_cd, sub.semester::text, '1') AS sem_cd,
@@ -4319,7 +4383,7 @@ export class ExaminationService {
         const ex = String(r.exam_type || '').toUpperCase();
         if (query?.exams && !requestedExams.includes(ex)) return false;
         if (searchFilter) {
-          const hay = `${r.subject_code} ${r.subject_name} ${ex}`.toLowerCase();
+          const hay = `${r.subject_code} ${r.subject_addinfo || ''} ${r.subject_name} ${ex}`.toLowerCase();
           if (!hay.includes(searchFilter)) return false;
         }
         return true;
@@ -4334,6 +4398,7 @@ export class ExaminationService {
           subjMap.set(key, {
             subject_id: r.subject_id,
             subject_code: r.subject_code,
+            sub_addinfo: cleanSubjectAddInfo(r.subject_addinfo, r.subject_code) || undefined,
             subject_name: r.subject_name,
             sem_cd: sNum,
             exams: {} as Record<string, { obt: number; total: number; pct: number | null; updated_at: string }>,
@@ -4382,20 +4447,28 @@ export class ExaminationService {
         studentInfo: {
           id: st.id,
           name: st.name,
-          roll_no: st.rollno || st.registration_no || '',
+          reg_no: resolvePrimaryRegNo(st),
+          roll_no: resolvePrimaryRegNo(st),
           registration_no: st.registration_no || '',
+          university_roll_no: st.rollno || '',
           course_name: st.course_name || st.course_cd || '',
           branch_name: st.branch_name || '',
           batch_name: st.batch_name || st.batch_cd || '',
         },
         examTypes: availableExams.length > 0 ? availableExams : ['UT', 'MID', 'PREU', 'EXTU'],
-        subjects: studentSubjects.map((s) => ({ id: s.subject_id, code: s.subject_code, name: s.subject_name })),
+        subjects: studentSubjects.map((s) => ({
+          id: s.subject_id,
+          code: s.subject_code,
+          sub_addinfo: s.sub_addinfo,
+          name: s.subject_name,
+        })),
         studentSubjects,
         students: [
           {
             sl_no: 1,
             id: st.id,
-            roll_no: st.rollno || st.registration_no || '',
+            reg_no: resolvePrimaryRegNo(st),
+            roll_no: resolvePrimaryRegNo(st),
             registration_no: st.registration_no || '',
             student_name: st.name,
             colg_cd: collegeInfo.code,
@@ -4420,7 +4493,12 @@ export class ExaminationService {
           batches: [],
           semesters: availableSems.map((s) => ({ code: s, name: `Semester ${s}` })),
           sections: [],
-          subjects: studentSubjects.map((s) => ({ id: s.subject_id, code: s.subject_code, name: s.subject_name })),
+          subjects: studentSubjects.map((s) => ({
+            id: s.subject_id,
+            code: s.subject_code,
+            sub_addinfo: s.sub_addinfo,
+            name: s.subject_name,
+          })),
         },
         kpis: {
           totalStudents: 1,
@@ -4440,6 +4518,7 @@ export class ExaminationService {
       .query(
         `SELECT m.id, m.student_id::text AS student_id, m.subject_id::text AS subject_id,
                 COALESCE(NULLIF(sub.code, ''), m.subject_code, m.subject_id::text) AS subject_code,
+                COALESCE(NULLIF(sub.sub_addinfo, ''), '') AS subject_addinfo,
                 COALESCE(sub.name, m.subject_code, 'Subject') AS subject_name,
                 sub.department_id::text AS sub_department_id,
                 sub.course_cd AS sub_course_cd,
@@ -4486,7 +4565,7 @@ export class ExaminationService {
     const batchOptSet = new Set<string>();
     const semOptSet = new Set<string>();
     const secOptSet = new Set<string>();
-    const subjOptMap = new Map<string, { id: string; code: string; name: string; course_cd: string; branch_cd: string; sem_cd: string }>();
+    const subjOptMap = new Map<string, { id: string; code: string; sub_addinfo?: string; name: string; course_cd: string; branch_cd: string; sem_cd: string }>();
 
     for (const r of scopedRows) {
       const cCd = String(r.course_cd || '').trim();
@@ -4509,6 +4588,7 @@ export class ExaminationService {
         subjOptMap.set(sid, {
           id: sid,
           code: String(r.subject_code || sid),
+          sub_addinfo: cleanSubjectAddInfo(r.subject_addinfo, r.subject_code) || undefined,
           name: String(r.subject_name || r.subject_code || sid),
           course_cd: cCd,
           branch_cd: bCd,
@@ -4572,7 +4652,7 @@ export class ExaminationService {
       const ex = String(r.exam_type || '').toUpperCase();
       if (query?.exams && !requestedExams.includes(ex)) return false;
       if (fSearch) {
-        const hay = `${r.student_name || ''} ${r.rollno || ''} ${r.registration_no || ''} ${r.subject_code || ''} ${r.subject_name || ''}`.toLowerCase();
+        const hay = `${r.student_name || ''} ${r.rollno || ''} ${r.registration_no || ''} ${r.subject_code || ''} ${r.subject_addinfo || ''} ${r.subject_name || ''}`.toLowerCase();
         if (!hay.includes(fSearch)) return false;
       }
       return true;
@@ -4585,7 +4665,7 @@ export class ExaminationService {
     );
     const displayExamTypes = activeExamTypes.length > 0 ? activeExamTypes : ['UT', 'MID'];
 
-    const subjectOrderMap = new Map<string, { id: string; code: string; name: string; course_cd: string; branch_cd: string; sem_cd: string }>();
+    const subjectOrderMap = new Map<string, { id: string; code: string; sub_addinfo?: string; name: string; course_cd: string; branch_cd: string; sem_cd: string }>();
     const studentRowMap = new Map<string, any>();
 
     for (const r of filteredRows) {
@@ -4594,6 +4674,7 @@ export class ExaminationService {
         subjectOrderMap.set(sid, {
           id: sid,
           code: String(r.subject_code || sid),
+          sub_addinfo: cleanSubjectAddInfo(r.subject_addinfo, r.subject_code) || undefined,
           name: String(r.subject_name || r.subject_code || sid),
           course_cd: String(r.course_cd || ''),
           branch_cd: String(r.branch_cd || ''),
@@ -4603,10 +4684,13 @@ export class ExaminationService {
 
       const stKey = String(r.student_id);
       if (!studentRowMap.has(stKey)) {
+        const primaryReg = resolvePrimaryRegNo(r);
         studentRowMap.set(stKey, {
           id: stKey,
-          roll_no: (r.rollno && String(r.rollno).trim()) || (r.registration_no && String(r.registration_no).trim()) || '',
-          registration_no: r.registration_no || '',
+          reg_no: primaryReg,
+          roll_no: primaryReg,
+          registration_no: r.registration_no || primaryReg,
+          university_roll_no: r.rollno || '',
           student_name: r.student_name || 'Student',
           colg_cd: collegeInfo.code,
           course_cd: r.course_cd || '',
@@ -4643,7 +4727,11 @@ export class ExaminationService {
       .sort((a, b) => {
         const crsCmp = String(a.course_cd || '').localeCompare(String(b.course_cd || ''), undefined, { numeric: true });
         if (crsCmp !== 0) return crsCmp;
-        return String(a.roll_no || a.student_name || '').localeCompare(String(b.roll_no || b.student_name || ''), undefined, { numeric: true });
+        return String(a.reg_no || a.roll_no || a.student_name || '').localeCompare(
+          String(b.reg_no || b.roll_no || b.student_name || ''),
+          undefined,
+          { numeric: true },
+        );
       })
       .map((st, idx) => {
         const pct = st.total_max > 0 ? Number(((st.total_obt / st.total_max) * 100).toFixed(1)) : null;
@@ -4681,6 +4769,7 @@ export class ExaminationService {
       return {
         subject_id: subj.id,
         subject_code: subj.code,
+        sub_addinfo: subj.sub_addinfo,
         subject_name: subj.name,
         course_cd: subj.course_cd,
         branch_cd: subj.branch_cd,
@@ -4763,9 +4852,10 @@ export class ExaminationService {
       });
       (report.studentSubjects || []).forEach((subj: any, rIdx: number) => {
         const row = ws.getRow(rIdx + 2);
+        const formattedName = formatSubjectHeaderLabel(subj.subject_name, subj.sub_addinfo, subj.subject_code) || subj.subject_name;
         const vals: any[] = [
           subj.subject_code,
-          subj.subject_name,
+          formattedName,
           subj.sem_cd,
           ...exams.flatMap((ex) => {
             const rec = subj.exams?.[ex];
@@ -4788,17 +4878,17 @@ export class ExaminationService {
         col.width = i === 1 ? 30 : 13;
       });
       const outBuf = await wb.xlsx.writeBuffer();
-      const rollTag = report.studentInfo?.roll_no || 'STUDENT';
+      const regTag = report.studentInfo?.reg_no || report.studentInfo?.registration_no || report.studentInfo?.roll_no || 'STUDENT';
       return {
         buffer: Buffer.from(outBuf as ArrayBuffer),
-        filename: `MARKS_REPORT_${rollTag}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
+        filename: `MARKS_REPORT_${regTag}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, '_'),
       };
     }
 
     const ws = wb.addWorksheet('Marks_Evaluation_Report', {
       views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
     });
-    const baseHeaders = ['sl_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const examColors: Record<string, string> = { UT: 'FF4F46E5', MID: 'FF0D9488', PREU: 'FFD97706', EXTU: 'FFE11D48' };
     const r1 = ws.getRow(1);
@@ -4826,7 +4916,16 @@ export class ExaminationService {
       const startCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
       const endCol = startCol + colsPerSubject - 1;
       const topCell = r1.getCell(startCol);
-      topCell.value = `${subj.name}\n${subj.code}`;
+      const subjCode = String(subj.code || '').trim();
+      const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subjCode);
+      topCell.value = topLabel
+        ? {
+          richText: [
+            { text: `${topLabel}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
+            { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
+          ],
+        }
+        : subjCode;
       if (endCol > startCol) ws.mergeCells(1, startCol, 1, endCol);
       topCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectColors[sIdx % subjectColors.length] } };
       topCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -4859,10 +4958,12 @@ export class ExaminationService {
 
     report.students.forEach((st: any, rowIdx: number) => {
       const row = ws.getRow(4 + rowIdx);
-      const vals = [st.sl_no, st.roll_no, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
+      const vals = [st.sl_no, regVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = v;
+        c.value = cIdx === 1 ? String(v ?? '') : v;
+        if (cIdx === 1) c.numFmt = '@';
         c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
         c.border = cellBorder;
       });
@@ -4941,7 +5042,7 @@ export class ExaminationService {
     if (workingStudents.length === 0 && examTypeFilter === 'ALL' && ['COLLEGE', 'CLERK_COLLEGE'].includes(baseReport.scope?.mode || '')) {
       const onlineRows = await ds
         .query(
-          `SELECT s.id::text AS id, COALESCE(NULLIF(s.rollno, ''), s.registration_no, '') AS roll_no,
+          `SELECT s.id::text AS id, COALESCE(NULLIF(TRIM(s.registration_no), ''), NULLIF(TRIM(s.rollno), ''), '') AS roll_no,
                   s.registration_no, s.name AS student_name,
                   COALESCE(s.course_cd, ep.course_cd, 'GENERAL') AS course_cd,
                   COALESCE(ep.branch_cd, '') AS branch_cd,
@@ -4967,6 +5068,7 @@ export class ExaminationService {
           const { grade, status } = this.computeGradeAndStatus(pct);
           return {
             id: r.id,
+            reg_no: r.roll_no,
             roll_no: r.roll_no,
             registration_no: r.registration_no,
             student_name: r.student_name,
@@ -5008,6 +5110,7 @@ export class ExaminationService {
 
       return {
         id: st.id,
+        reg_no: st.reg_no || st.registration_no || st.roll_no || '-',
         roll_no: st.roll_no || '-',
         registration_no: st.registration_no || '',
         student_name: st.student_name || 'Student',
@@ -5092,8 +5195,8 @@ export class ExaminationService {
       activePcts.length === 0
         ? null
         : activePcts.length % 2 === 1
-        ? activePcts[midIdx]
-        : Number(((activePcts[midIdx - 1] + activePcts[midIdx]) / 2).toFixed(1));
+          ? activePcts[midIdx]
+          : Number(((activePcts[midIdx - 1] + activePcts[midIdx]) / 2).toFixed(1));
 
     const meanPct =
       activePcts.length > 0
@@ -5260,7 +5363,7 @@ export class ExaminationService {
                 TO_CHAR(ses.session_date, 'Mon YY') AS month_label,
                 ses.session_date::text AS session_date,
                 ar.student_id::text AS student_id,
-                COALESCE(NULLIF(stu.rollno, ''), stu.registration_no, '') AS roll_no,
+                COALESCE(NULLIF(TRIM(stu.registration_no), ''), NULLIF(TRIM(stu.rollno), ''), '') AS roll_no,
                 stu.name AS student_name,
                 stu.department_id::text AS stu_department_id,
                 UPPER(COALESCE(ar.status, '')) AS att_status,
@@ -5326,11 +5429,11 @@ export class ExaminationService {
     const linkedDepts = isAdminAudit
       ? departments
       : departments.filter((d: any) => {
-          const idLow = String(d.id || '').toLowerCase();
-          if (d.hod_user_id && directUserIds.has(String(d.hod_user_id).toLowerCase())) return true;
-          if (allowedDeptSet.has(idLow)) return true;
-          return false;
-        });
+        const idLow = String(d.id || '').toLowerCase();
+        if (d.hod_user_id && directUserIds.has(String(d.hod_user_id).toLowerCase())) return true;
+        if (allowedDeptSet.has(idLow)) return true;
+        return false;
+      });
 
     // Deduplicate linked course-branch buckets using canonical key `${course_cd}::${branch_cd}`
     const courseBucketMetaMap = new Map<
@@ -5914,7 +6017,7 @@ export class ExaminationService {
                   COALESCE(NULLIF(m.course_cd, ''), sub.course_cd, stu.course_cd, 'GENERAL') AS course_cd,
                   COALESCE(NULLIF(m.branch_cd, ''), sub.branch_cd, '') AS branch_cd,
                   m.marked_by::text AS marked_by,
-                  COALESCE(NULLIF(stu.rollno, ''), stu.registration_no, '') AS roll_no,
+                  COALESCE(NULLIF(TRIM(stu.registration_no), ''), NULLIF(TRIM(stu.rollno), ''), '') AS roll_no,
                   stu.name AS student_name,
                   stu.department_id::text AS stu_department_id
            FROM "${schema}".exam_marks_bulk m
@@ -6320,7 +6423,7 @@ export class ExaminationService {
                 COALESCE(NULLIF(m.course_cd, ''), s.course_cd, 'GENERAL') AS course_cd,
                 COALESCE(NULLIF(m.branch_cd, ''), '') AS branch_cd,
                 s.name AS student_name,
-                COALESCE(NULLIF(s.rollno, ''), s.registration_no, '') AS roll_no
+                COALESCE(NULLIF(TRIM(s.registration_no), ''), NULLIF(TRIM(s.rollno), ''), '') AS roll_no
          FROM "${schema}".exam_marks_bulk m
          JOIN "${schema}".students s ON s.id::text = m.student_id::text
          LEFT JOIN "${schema}".subjects sub ON sub.id::text = m.subject_id::text
@@ -6346,7 +6449,7 @@ export class ExaminationService {
                   COALESCE(s.course_cd, ep.course_cd, 'GENERAL') AS course_cd,
                   COALESCE(ep.branch_cd, '') AS branch_cd,
                   s.name AS student_name,
-                  COALESCE(NULLIF(s.rollno, ''), s.registration_no, '') AS roll_no
+                  COALESCE(NULLIF(TRIM(s.registration_no), ''), NULLIF(TRIM(s.rollno), ''), '') AS roll_no
            FROM "${schema}".student_results sr
            JOIN "${schema}".students s ON s.id::text = sr.student_id::text
            LEFT JOIN "${schema}".examination_papers ep ON ep.id::text = sr.paper_id::text
@@ -6454,8 +6557,8 @@ export class ExaminationService {
       myRank && cohortSize > 1
         ? Number((((cohortSize - myRank) / (cohortSize - 1)) * 100).toFixed(1))
         : myRank === 1 && cohortSize === 1
-        ? 100
-        : null;
+          ? 100
+          : null;
 
     // Fetch student's own PostgreSQL attendance rows
     const myAttRows = await ds
@@ -6620,7 +6723,9 @@ export class ExaminationService {
       student: {
         id: me.id,
         name: me.name,
-        roll_no: me.rollno || me.registration_no || '',
+        reg_no: resolvePrimaryRegNo(me),
+        roll_no: resolvePrimaryRegNo(me),
+        registration_no: me.registration_no || '',
         course_cd: me.course_cd || '',
         course_name: me.course_name || me.course_cd || '',
         branch_name: me.branch_name || '',

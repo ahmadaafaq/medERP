@@ -523,3 +523,10 @@ export class BulkCreateStudentsDto {
   students: any[];
 }
 
+export class BulkDeleteStudentsDto {
+  @ApiProperty({ type: [String], description: 'Array of student UUIDs to permanently delete' })
+  @IsArray()
+  @IsString({ each: true })
+  studentIds: string[];
+}
+

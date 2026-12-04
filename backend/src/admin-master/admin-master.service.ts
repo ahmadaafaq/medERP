@@ -1,5 +1,5 @@
 import {
-  Injectable, NotFoundException, BadRequestException, Logger,
+  Injectable, NotFoundException, BadRequestException, BadGatewayException, Logger,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -66,7 +66,7 @@ export class AdminMasterService {
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly tenantSchemaService: TenantSchemaService,
-  ) {}
+  ) { }
 
   private isUUID(str: string): boolean {
     if (!str || typeof str !== 'string') return false;
@@ -88,7 +88,7 @@ export class AdminMasterService {
       if (rows.length > 0 && rows[0].slug) {
         return rows[0].slug;
       }
-    } catch (e) {}
+    } catch (e) { }
     return this.tenantSchemaService.resolveTenantSlug(clean);
   }
 
@@ -99,16 +99,16 @@ export class AdminMasterService {
 
     const schema = `tenant_${slug}`;
     try {
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
+      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => { });
 
       // 0. departments schema cleanup
-      await this.ds.query(`DROP INDEX IF EXISTS "${schema}".departments_code_idx;`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_key;`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_idx;`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);`).catch(() => {});
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);`).catch(() => {});
+      await this.ds.query(`DROP INDEX IF EXISTS "${schema}".departments_code_idx;`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_key;`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_idx;`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);`).catch(() => { });
+      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);`).catch(() => { });
 
       // 1. professional_linkers
       await this.ds.query(`
@@ -494,7 +494,7 @@ export class AdminMasterService {
             college_slug: col.slug,
           })),
         );
-      } catch (err) {}
+      } catch (err) { }
     }
     return allLinkers;
   }
@@ -503,7 +503,7 @@ export class AdminMasterService {
     const slug = await this.resolveTenantSlug(tenantSlug);
     const schema = `tenant_${slug}`;
 
-    await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
+    await this.tenantSchemaService.provisionSchema(slug).catch(() => { });
     await this.ds.query(`
       CREATE TABLE IF NOT EXISTS "${schema}".professional_linkers (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -522,7 +522,7 @@ export class AdminMasterService {
       ALTER TABLE "${schema}".professional_linkers ADD COLUMN IF NOT EXISTS academic_session VARCHAR(100);
       ALTER TABLE "${schema}".professional_linkers ADD COLUMN IF NOT EXISTS description TEXT;
       ALTER TABLE "${schema}".professional_linkers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
-    `).catch(() => {});
+    `).catch(() => { });
 
     const existing = await this.tenantSchemaService.queryInTenant(
       slug,
@@ -601,13 +601,13 @@ export class AdminMasterService {
       const schema = `tenant_${slug}`;
 
       try {
-        await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
+        await this.tenantSchemaService.provisionSchema(slug).catch(() => { });
         await this.ds.query(`
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-        `).catch(() => {});
+        `).catch(() => { });
 
         const deptQuery = `
           SELECT * FROM (
@@ -660,7 +660,7 @@ export class AdminMasterService {
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
           ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-        `).catch(() => {});
+        `).catch(() => { });
 
         const deptQuery = `
           SELECT * FROM (
@@ -699,7 +699,7 @@ export class AdminMasterService {
             college_slug: col.slug,
           })),
         );
-      } catch (err) {}
+      } catch (err) { }
     }
     return allDepartments;
   }
@@ -757,7 +757,7 @@ export class AdminMasterService {
                 if (isIms) {
                   deptType = rawName.toLowerCase().includes('anat') || rawName.toLowerCase().includes('physio') ? 'Pre-Clinical'
                     : rawName.toLowerCase().includes('path') || rawName.toLowerCase().includes('pharm') || rawName.toLowerCase().includes('micro') ? 'Para-Clinical'
-                    : 'Clinical';
+                      : 'Clinical';
                 } else {
                   deptType = 'Engineering';
                 }
@@ -770,7 +770,7 @@ export class AdminMasterService {
                 });
               }
             }
-          } catch (err) {}
+          } catch (err) { }
         }
       }
 
@@ -949,7 +949,7 @@ export class AdminMasterService {
           `UPDATE "${table}" SET department_id = NULL WHERE department_id = $1`,
           [id],
         );
-      } catch (e) {}
+      } catch (e) { }
     }
 
     await this.tenantSchemaService.queryInTenant(
@@ -979,8 +979,8 @@ export class AdminMasterService {
       const schema = `tenant_${slug}`;
 
       try {
-        await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-        await this.ensureFacultySubjectsTable(schema).catch(() => {});
+        await this.tenantSchemaService.provisionSchema(slug).catch(() => { });
+        await this.ensureFacultySubjectsTable(schema).catch(() => { });
         await this.ds.query(`
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
@@ -991,7 +991,7 @@ export class AdminMasterService {
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sub_addinfo VARCHAR(100);
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS mst_sub_name VARCHAR(200);
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS attendance_status VARCHAR(30) DEFAULT 'NO_LONGITUDINAL';
-        `).catch(() => {});
+        `).catch(() => { });
 
         const queryParams: any[] = [];
         const whereClauses: string[] = [];
@@ -1085,7 +1085,7 @@ export class AdminMasterService {
     for (const col of colleges) {
       try {
         const schema = `tenant_${col.slug}`;
-        await this.ensureFacultySubjectsTable(schema).catch(() => {});
+        await this.ensureFacultySubjectsTable(schema).catch(() => { });
         await this.ds.query(`
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
@@ -1095,7 +1095,7 @@ export class AdminMasterService {
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sub_addinfo VARCHAR(100);
           ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS mst_sub_name VARCHAR(200);
-        `).catch(() => {});
+        `).catch(() => { });
 
         const queryParams: any[] = [];
         const whereClauses: string[] = [];
@@ -1180,7 +1180,7 @@ export class AdminMasterService {
             college_slug: col.slug,
           })),
         );
-      } catch (err) {}
+      } catch (err) { }
     }
     return allSubjects;
   }
@@ -1189,7 +1189,7 @@ export class AdminMasterService {
     const slug = await this.resolveTenantSlug(tenantSlug);
     const schema = `tenant_${slug}`;
 
-    await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
+    await this.tenantSchemaService.provisionSchema(slug).catch(() => { });
     await this.ds.query(`
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
@@ -1199,7 +1199,7 @@ export class AdminMasterService {
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sub_addinfo VARCHAR(100);
       ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS mst_sub_name VARCHAR(200);
-    `).catch(() => {});
+    `).catch(() => { });
 
     const existing = await this.tenantSchemaService.queryInTenant(
       slug,
@@ -1374,7 +1374,7 @@ export class AdminMasterService {
           `UPDATE "${table}" SET subject_id = NULL WHERE subject_id = $1`,
           [id],
         );
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const deleteTables = ['topics', 'subject_offerings', 'faculty_subjects'];
@@ -1385,7 +1385,7 @@ export class AdminMasterService {
           `DELETE FROM "${table}" WHERE subject_id = $1`,
           [id],
         );
-      } catch (e) {}
+      } catch (e) { }
     }
 
     await this.tenantSchemaService.queryInTenant(
@@ -1856,7 +1856,7 @@ export class AdminMasterService {
         `UPDATE competencies SET topic_id = NULL WHERE topic_id = $1`,
         [id],
       );
-    } catch (e) {}
+    } catch (e) { }
     await this.tenantSchemaService.queryInTenant(
       slug,
       `DELETE FROM topics WHERE id = $1`,
@@ -2378,7 +2378,7 @@ export class AdminMasterService {
              ('SGT', 'Small Group Teaching', true),
              ('DOAP', 'Demonstration / DOAP Session', true)
            ON CONFLICT (code) DO NOTHING`,
-        ).catch(() => {});
+        ).catch(() => { });
 
         rows = await this.tenantSchemaService.queryInTenant(
           slug,
@@ -2428,7 +2428,7 @@ export class AdminMasterService {
              ('SGT', 'Small Group Teaching', true),
              ('DOAP', 'Demonstration / DOAP Session', true)
            ON CONFLICT (code) DO NOTHING`,
-        ).catch(() => {});
+        ).catch(() => { });
 
         rows = await this.tenantSchemaService.queryInTenant(
           col.slug,
@@ -2539,8 +2539,8 @@ export class AdminMasterService {
               WHEN so.semester IS NOT NULL AND p.name IS NOT NULL AND p.name ILIKE '%Semester%' AND p.phase_order IS NOT NULL AND p.phase_order::text != so.semester::text THEN 'Semester ' || so.semester
               ELSE COALESCE(p.name, CASE WHEN so.semester IS NOT NULL THEN 'Semester ' || so.semester ELSE NULL END, 'Academic Phase')
             END AS prof_name,
-            COALESCE(dt.name, CASE WHEN so.dtype_code = 'PR' THEN 'Practical' WHEN so.dtype_code = 'TU' THEN 'Tutorial' ELSE 'Theory' END) AS dtype_name,
-            COALESCE(so.dtype_code, dt.code, CASE WHEN dt.name ILIKE '%Practical%' THEN 'PR' WHEN dt.name ILIKE '%Tutorial%' THEN 'TU' ELSE 'TH' END) AS dtype_code,
+            COALESCE(dt.name, CASE WHEN so.dtype_code = 'PR' THEN 'Practical' WHEN so.dtype_code = 'VA' THEN 'Value Addition' WHEN so.dtype_code IN ('TU', 'TUT') THEN 'Tutorial' ELSE 'Theory' END) AS dtype_name,
+            COALESCE(so.dtype_code, dt.code, CASE WHEN dt.name ILIKE '%Practical%' THEN 'PR' WHEN dt.name ILIKE '%Value%' THEN 'VA' WHEN dt.name ILIKE '%Tutorial%' THEN 'TUT' ELSE 'TH' END) AS dtype_code,
             (SELECT COUNT(*) FROM attendance_sessions ass WHERE ass.offering_id::text = so.id::text OR (ass.subject_id::text = so.subject_id::text AND ass.offering_id IS NULL)) AS attendance_sessions_count
           FROM subject_offerings so
           LEFT JOIN subjects s ON s.id::text = so.subject_id::text
@@ -2587,8 +2587,8 @@ export class AdminMasterService {
                 WHEN so.semester IS NOT NULL AND p.name IS NOT NULL AND p.name ILIKE '%Semester%' AND p.phase_order IS NOT NULL AND p.phase_order::text != so.semester::text THEN 'Semester ' || so.semester
                 ELSE COALESCE(p.name, CASE WHEN so.semester IS NOT NULL THEN 'Semester ' || so.semester ELSE NULL END, 'Academic Phase')
               END AS prof_name,
-              COALESCE(dt.name, CASE WHEN so.dtype_code = 'PR' THEN 'Practical' WHEN so.dtype_code = 'TU' THEN 'Tutorial' ELSE 'Theory' END) AS dtype_name,
-              COALESCE(so.dtype_code, dt.code, CASE WHEN dt.name ILIKE '%Practical%' THEN 'PR' WHEN dt.name ILIKE '%Tutorial%' THEN 'TU' ELSE 'TH' END) AS dtype_code,
+              COALESCE(dt.name, CASE WHEN so.dtype_code = 'PR' THEN 'Practical' WHEN so.dtype_code = 'VA' THEN 'Value Addition' WHEN so.dtype_code IN ('TU', 'TUT') THEN 'Tutorial' ELSE 'Theory' END) AS dtype_name,
+              COALESCE(so.dtype_code, dt.code, CASE WHEN dt.name ILIKE '%Practical%' THEN 'PR' WHEN dt.name ILIKE '%Value%' THEN 'VA' WHEN dt.name ILIKE '%Tutorial%' THEN 'TUT' ELSE 'TH' END) AS dtype_code,
               (SELECT COUNT(*) FROM attendance_sessions ass WHERE ass.offering_id::text = so.id::text OR (ass.subject_id::text = so.subject_id::text AND ass.offering_id IS NULL)) AS attendance_sessions_count
             FROM subject_offerings so
             LEFT JOIN subjects s ON s.id::text = so.subject_id::text
@@ -2616,7 +2616,7 @@ export class AdminMasterService {
             college_slug: col.slug,
           })),
         );
-      } catch (err) {}
+      } catch (err) { }
     }
     return allOfferings;
   }
@@ -2829,7 +2829,7 @@ export class AdminMasterService {
              SET offering_id = $1 
              WHERE subject_id = $2 AND (offering_id IS NULL OR offering_id != $1)`,
             [itOfferingId, subjectId],
-          ).catch(() => {});
+          ).catch(() => { });
         }
         lastOfferingId = itOfferingId;
       }
@@ -2930,7 +2930,7 @@ export class AdminMasterService {
          SET offering_id = $1 
          WHERE subject_id = $2 AND (offering_id IS NULL OR offering_id != $1)`,
         [offeringId, subjectId],
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     const resultRows = await this.tenantSchemaService.queryInTenant(
@@ -3132,7 +3132,7 @@ export class AdminMasterService {
       slug,
       `UPDATE attendance_sessions SET offering_id = NULL WHERE offering_id = $1`,
       [id],
-    ).catch(() => {});
+    ).catch(() => { });
 
     await this.tenantSchemaService.queryInTenant(
       slug,
@@ -3140,6 +3140,313 @@ export class AdminMasterService {
       [id],
     );
     return { success: true, message: 'Subject offering deleted successfully (Attendance preserved)' };
+  }
+
+  private async ensureExternalSubjectColumns(schema: string): Promise<void> {
+    const ddlStatements = [
+      `ALTER TABLE "${schema}".subjects ALTER COLUMN code TYPE VARCHAR(100);`,
+      `ALTER TABLE "${schema}".subjects ALTER COLUMN type TYPE VARCHAR(50);`,
+      `ALTER TABLE "${schema}".delivery_types ALTER COLUMN code TYPE VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS semester VARCHAR(50);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sub_addinfo VARCHAR(100);`,
+      `ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS mst_sub_name VARCHAR(200);`,
+      `ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS offering_id UUID REFERENCES "${schema}".subject_offerings(id) ON DELETE SET NULL;`,
+    ];
+    for (const ddl of ddlStatements) {
+      await this.ds.query(ddl).catch(() => { });
+    }
+  }
+
+  private resolveSyncSubjectType(sub: any): string {
+    const rawTyp = String(sub?.SubTyp || sub?.type || '').trim().toUpperCase();
+    if (rawTyp) return rawTyp;
+    const flg = Number(sub?.Sub_flg);
+    if (flg === 2) return 'PRACTICAL';
+    if (flg === 4) return 'VALUE ADDITION';
+    if (flg === 3) return 'TUTORIAL';
+    return 'THEORY';
+  }
+
+  private resolveSyncDeliveryType(subType: string): { dtCode: string; dtName: string } {
+    if (subType.includes('PRAC') || subType.includes('LAB')) {
+      return { dtCode: 'PR', dtName: 'Practical' };
+    }
+    if (subType.includes('VALUE')) {
+      return { dtCode: 'VA', dtName: 'Value Addition' };
+    }
+    if (subType.includes('TUT')) {
+      return { dtCode: 'TUT', dtName: 'Tutorial' };
+    }
+    return { dtCode: 'TH', dtName: 'Theory' };
+  }
+
+  private async upsertSyncedExternalSubject(
+    schema: string,
+    cd: string,
+    slug: string,
+    sub: any,
+    context: {
+      courseCd: string;
+      courseName: string;
+      branchCd: string;
+      deptName: string;
+      batchCd: string;
+      batchYear: number;
+      semCd: string;
+    },
+  ): Promise<any | null> {
+    const subCd = String(sub?.sub_cd || sub?.code || '').trim();
+    const subName = String(sub?.sub_name || sub?.name || '').trim();
+    if (!subCd && !subName) return null;
+
+    const finalCode = (subCd || subName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toUpperCase()).slice(0, 100);
+    const subType = this.resolveSyncSubjectType(sub);
+    const { dtCode, dtName } = this.resolveSyncDeliveryType(subType);
+    const subAddInfo = String(sub?.sub_addinfo || finalCode).trim();
+    const mstSubName = String(sub?.mst_sub_name || '').trim() || null;
+    const { courseCd, courseName, branchCd, deptName, batchCd, batchYear, semCd } = context;
+
+    // 1. Resolve / Create Department
+    let deptId: string | null = null;
+    const deptRows = await this.ds.query(
+      `SELECT id FROM "${schema}".departments
+       WHERE (branch_cd = $1 OR code = $1) AND (course_cd = $2 OR course_cd IS NULL)
+       LIMIT 1`,
+      [branchCd, courseCd],
+    ).catch(() => []);
+    if (deptRows.length > 0) {
+      deptId = deptRows[0].id;
+    } else {
+      const newDept = await this.ds.query(
+        `INSERT INTO "${schema}".departments (code, branch_cd, name, type, course_cd, course_name, colg_cd, is_active)
+         VALUES ($1, $1, $2, 'Academic', $3, $4, $5, true)
+         RETURNING id`,
+        [branchCd, deptName, courseCd, courseName, cd],
+      ).catch(() => []);
+      if (newDept && newDept.length > 0) deptId = newDept[0].id;
+    }
+
+    // 2. Resolve Batch
+    let batchId: string | null = null;
+    const batchRows = await this.ds.query(
+      `SELECT id FROM "${schema}".batches WHERE batch_cd = $1 OR code = $1 OR year = $2 LIMIT 1`,
+      [batchCd, batchYear],
+    ).catch(() => []);
+    if (batchRows.length > 0) {
+      batchId = batchRows[0].id;
+    }
+
+    // 3. Upsert Subject in subjects table (prefer exact SRMS sub_cd; only upgrade matching legacy non-numeric placeholders in same scope)
+    let subjectId = '';
+    const existingByCode = await this.ds.query(
+      `SELECT id FROM "${schema}".subjects WHERE LOWER(TRIM(code)) = LOWER(TRIM($1)) LIMIT 1`,
+      [finalCode],
+    ).catch(() => []);
+
+    const existingLegacy =
+      existingByCode.length > 0
+        ? []
+        : await this.ds.query(
+          `SELECT id FROM "${schema}".subjects
+             WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
+               AND course_cd = $2
+               AND (branch_cd = $3 OR branch_cd IS NULL)
+               AND (batch_cd = $4 OR batch_cd IS NULL)
+               AND (sem_cd = $5 OR sem_cd IS NULL)
+               AND TRIM(code) !~ '^\\d+$'
+             ORDER BY (CASE WHEN batch_cd = $4 AND sem_cd = $5 THEN 0 ELSE 1 END) ASC
+             LIMIT 1`,
+          [subName, courseCd, branchCd, batchCd, semCd],
+        ).catch(() => []);
+
+    const existingSub = existingByCode.length > 0 ? existingByCode : existingLegacy;
+
+    if (existingSub && existingSub.length > 0) {
+      subjectId = existingSub[0].id;
+      await this.ds.query(
+        `UPDATE "${schema}".subjects
+         SET code = $1,
+             name = $2,
+             department_id = COALESCE($3, department_id),
+             batch_id = COALESCE($4, batch_id),
+             course_cd = COALESCE($5, course_cd),
+             course_name = COALESCE($6, course_name),
+             branch_cd = COALESCE($7, branch_cd),
+             batch_cd = COALESCE($8, batch_cd),
+             sem_cd = COALESCE($9, sem_cd),
+             semester = COALESCE($10, semester),
+             sub_addinfo = COALESCE($11, sub_addinfo),
+             mst_sub_name = $12,
+             type = $13,
+             is_active = true
+         WHERE id = $14`,
+        [
+          finalCode, subName, deptId, batchId, courseCd, courseName,
+          branchCd, batchCd, semCd, `Semester ${semCd}`,
+          subAddInfo, mstSubName, subType, subjectId,
+        ],
+      );
+    } else {
+      let insertedSub: any[] = [];
+      try {
+        insertedSub = await this.ds.query(
+          `INSERT INTO "${schema}".subjects (
+             code, name, department_id, batch_id, credits, type, is_longitudinal, is_active,
+             course_cd, course_name, branch_cd, batch_cd, sem_cd, semester, sub_addinfo, mst_sub_name
+           ) VALUES ($1, $2, $3, $4, 4, $5, false, true, $6, $7, $8, $9, $10, $11, $12, $13)
+           RETURNING id`,
+          [
+            finalCode, subName, deptId, batchId, subType,
+            courseCd, courseName, branchCd, batchCd, semCd,
+            `Semester ${semCd}`, subAddInfo, mstSubName,
+          ],
+        );
+      } catch (insertErr: any) {
+        if (insertErr?.code === '23505') {
+          const fallbackRows = await this.ds.query(
+            `SELECT id FROM "${schema}".subjects WHERE LOWER(TRIM(code)) = LOWER(TRIM($1)) LIMIT 1`,
+            [finalCode],
+          ).catch(() => []);
+          if (fallbackRows.length > 0) {
+            subjectId = fallbackRows[0].id;
+            await this.ds.query(
+              `UPDATE "${schema}".subjects
+               SET code = $1,
+                   name = $2,
+                   department_id = COALESCE($3, department_id),
+                   batch_id = COALESCE($4, batch_id),
+                   course_cd = COALESCE($5, course_cd),
+                   course_name = COALESCE($6, course_name),
+                   branch_cd = COALESCE($7, branch_cd),
+                   batch_cd = COALESCE($8, batch_cd),
+                   sem_cd = COALESCE($9, sem_cd),
+                   semester = COALESCE($10, semester),
+                   sub_addinfo = COALESCE($11, sub_addinfo),
+                   mst_sub_name = $12,
+                   type = $13,
+                   is_active = true
+               WHERE id = $14`,
+              [
+                finalCode, subName, deptId, batchId, courseCd, courseName,
+                branchCd, batchCd, semCd, `Semester ${semCd}`,
+                subAddInfo, mstSubName, subType, subjectId,
+              ],
+            );
+          } else {
+            throw insertErr;
+          }
+        } else {
+          throw insertErr;
+        }
+      }
+      if (!subjectId && insertedSub.length > 0) {
+        subjectId = insertedSub[0].id;
+      }
+    }
+
+    // 4. Resolve / Create Delivery Type directly mapped from SRMS SubTyp
+    let dtypeId: string;
+    const dtRows = await this.ds.query(
+      `SELECT id FROM "${schema}".delivery_types WHERE code = $1 LIMIT 1`,
+      [dtCode],
+    ).catch(() => []);
+    if (dtRows && dtRows.length > 0) {
+      dtypeId = dtRows[0].id;
+    } else {
+      const insertedDt = await this.ds.query(
+        `INSERT INTO "${schema}".delivery_types (code, name, is_active) VALUES ($1, $2, true) RETURNING id`,
+        [dtCode, dtName],
+      );
+      dtypeId = insertedDt[0].id;
+    }
+
+    // 5. Resolve / Create Professional Phase / Semester (using valid schema columns)
+    const phaseOrder = parseInt(semCd, 10) || 1;
+    const phaseName = `Semester ${phaseOrder}`;
+    let profId: string;
+    const profRows = await this.ds.query(
+      `SELECT id FROM "${schema}".professional_phases
+       WHERE (course_cd = $1 OR course_cd IS NULL) AND (phase_order = $2 OR name = $3)
+       ORDER BY (CASE WHEN course_cd = $1 THEN 0 ELSE 1 END) ASC
+       LIMIT 1`,
+      [courseCd, phaseOrder, phaseName],
+    ).catch(() => []);
+    if (profRows && profRows.length > 0) {
+      profId = profRows[0].id;
+    } else {
+      const insertedProf = await this.ds.query(
+        `INSERT INTO "${schema}".professional_phases (name, phase_order, course_cd, academic_system, is_active)
+         VALUES ($1, $2, $3, 'semester', true)
+         RETURNING id`,
+        [phaseName, phaseOrder, courseCd],
+      );
+      profId = insertedProf[0].id;
+    }
+
+    // 6. Create / Upsert Subject Offering aligned with exact SRMS SubTyp delivery type
+    let offeringId: string;
+    const existingOfferings = await this.ds.query(
+      `SELECT id, dtype_id FROM "${schema}".subject_offerings
+       WHERE subject_id = $1 AND prof_id = $2 AND batch_year = $3
+       ORDER BY (CASE WHEN dtype_id = $4 THEN 0 ELSE 1 END) ASC
+       LIMIT 1`,
+      [subjectId, profId, batchYear, dtypeId],
+    ).catch(() => []);
+
+    if (existingOfferings && existingOfferings.length > 0) {
+      offeringId = existingOfferings[0].id;
+      await this.ds.query(
+        `UPDATE "${schema}".subject_offerings
+         SET subject_code = COALESCE($1, subject_code),
+             phase_order = COALESCE($2, phase_order),
+             dtype_id = $3,
+             dtype_code = $4,
+             semester = COALESCE($5, semester),
+             batch_id = COALESCE($6, batch_id),
+             course_cd = COALESCE($7, course_cd),
+             branch_cd = COALESCE($8, branch_cd),
+             is_active = true
+         WHERE id = $9`,
+        [finalCode, phaseOrder, dtypeId, dtCode, phaseOrder, batchId, courseCd, branchCd, offeringId],
+      );
+    } else {
+      const insertedOff = await this.ds.query(
+        `INSERT INTO "${schema}".subject_offerings (
+           subject_id, subject_code, prof_id, phase_order, dtype_id, dtype_code,
+           batch_year, semester, batch_id, course_cd, branch_cd, hours_allotted, is_active
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 120, true)
+         RETURNING id`,
+        [subjectId, finalCode, profId, phaseOrder, dtypeId, dtCode, batchYear, phaseOrder, batchId, courseCd, branchCd],
+      );
+      offeringId = insertedOff[0].id;
+    }
+
+    // 7. Link any unlinked attendance sessions safely without overwriting marks
+    await this.ds.query(
+      `UPDATE "${schema}".attendance_sessions
+       SET offering_id = $1
+       WHERE subject_id = $2
+         AND (offering_id IS NULL OR offering_id != $1)`,
+      [offeringId, subjectId],
+    ).catch(() => { });
+
+    return {
+      subjectId,
+      subjectCode: finalCode,
+      subjectName: subName,
+      offeringId,
+      dtypeCode: dtCode,
+      courseCd,
+      branchCd,
+      batchYear,
+      semester: semCd,
+      tenantSlug: slug,
+    };
   }
 
   /**
@@ -3152,9 +3459,10 @@ export class AdminMasterService {
     targetBranchCd?: string,
     targetBatchCd?: string,
     targetSemCd?: string,
-  ): Promise<any[]> {
+    targetColgCd?: string,
+  ): Promise<{ offerings: any[]; syncedCount: number }> {
     this.logger.log(
-      `Starting syncExternalSubjects... target: ${tenantSlugOrCode || 'all'}, course: ${targetCourseCd || 'all'}, branch: ${targetBranchCd || 'all'}, batch: ${targetBatchCd || 'all'}, sem: ${targetSemCd || 'all'}`,
+      `Starting syncExternalSubjects... target: ${tenantSlugOrCode || 'all'}, colgcd: ${targetColgCd || 'auto'}, course: ${targetCourseCd || 'all'}, branch: ${targetBranchCd || 'all'}, batch: ${targetBatchCd || 'all'}, sem: ${targetSemCd || 'all'}`,
     );
 
     let collegeRows: any[] = [];
@@ -3171,36 +3479,39 @@ export class AdminMasterService {
     }
 
     if (collegeRows.length === 0) {
-      collegeRows = [{ id: 'srms-cet-bareilly', code: '1', name: 'SRMS CET,BAREILLY', slug: 'srms-cet-bareilly' }];
+      const resolvedFallbackSlug = tenantSlugOrCode && tenantSlugOrCode !== 'all'
+        ? await this.resolveTenantSlug(tenantSlugOrCode)
+        : 'srms-cet-bareilly';
+      collegeRows = [{ id: resolvedFallbackSlug, code: '1', name: resolvedFallbackSlug.toUpperCase(), slug: resolvedFallbackSlug }];
     }
 
     const syncedResults: any[] = [];
+    let apiSuccessCount = 0;
+    let apiFailCount = 0;
+    let lastSrmsError = '';
 
     for (const col of collegeRows) {
-      const cd = String(col.code || '1').trim();
-      const slug = col.slug;
+      const slug = String(col.slug || '').toLowerCase().trim();
+      if (!slug.includes('srms')) {
+        continue;
+      }
+
+      const cleanTargetColg = targetColgCd && /^\d+$/.test(targetColgCd.trim()) ? targetColgCd.trim() : '';
+      const cd = cleanTargetColg || String(col.code || '1').trim();
       const schema = `tenant_${slug}`;
 
-      await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
-
-      // Ensure required columns
-      await this.ds.query(`
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS sub_addinfo VARCHAR(100);
-        ALTER TABLE "${schema}".subjects ADD COLUMN IF NOT EXISTS mst_sub_name VARCHAR(200);
-        ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS offering_id UUID REFERENCES "${schema}".subject_offerings(id) ON DELETE SET NULL;
-      `).catch(() => {});
+      await this.tenantSchemaService.provisionSchema(slug).catch(() => { });
+      await this.ensureAdminMasterTables(slug);
+      await this.ensureExternalSubjectColumns(schema);
 
       // Query active courses for this tenant
       let courseList: any[] = [];
       if (targetCourseCd) {
-        courseList = [{ course_cd: String(targetCourseCd).trim(), name: '' }];
+        const crsRows = await this.ds.query(
+          `SELECT course_cd, name FROM "${schema}".courses WHERE course_cd::text = $1 OR code::text = $1 LIMIT 1`,
+          [String(targetCourseCd).trim()],
+        ).catch(() => []);
+        courseList = crsRows.length > 0 ? crsRows : [{ course_cd: String(targetCourseCd).trim(), name: '' }];
       } else {
         const dbCourses = await this.ds.query(
           `SELECT course_cd, name FROM "${schema}".courses WHERE course_cd IS NOT NULL ORDER BY course_cd ASC`,
@@ -3211,7 +3522,11 @@ export class AdminMasterService {
       // Query active branches/departments
       let branchList: any[] = [];
       if (targetBranchCd) {
-        branchList = [{ branch_cd: String(targetBranchCd).trim(), name: '' }];
+        const brRows = await this.ds.query(
+          `SELECT COALESCE(branch_cd, code) as branch_cd, name FROM "${schema}".departments WHERE branch_cd::text = $1 OR code::text = $1 LIMIT 1`,
+          [String(targetBranchCd).trim()],
+        ).catch(() => []);
+        branchList = brRows.length > 0 ? brRows : [{ branch_cd: String(targetBranchCd).trim(), name: '' }];
       } else {
         const dbDepts = await this.ds.query(
           `SELECT COALESCE(branch_cd, code) as branch_cd, name FROM "${schema}".departments ORDER BY branch_cd ASC`,
@@ -3219,15 +3534,19 @@ export class AdminMasterService {
         branchList = dbDepts.length > 0 ? dbDepts : [{ branch_cd: '1', name: 'Computer Science' }];
       }
 
-      // Query active batches
+      // Query active batches with real year resolution
       let batchList: any[] = [];
       if (targetBatchCd) {
-        batchList = [{ batch_cd: String(targetBatchCd).trim(), year: 2025 }];
+        const batRows = await this.ds.query(
+          `SELECT COALESCE(batch_cd, code) as batch_cd, year FROM "${schema}".batches WHERE batch_cd::text = $1 OR code::text = $1 OR year::text = $1 LIMIT 1`,
+          [String(targetBatchCd).trim()],
+        ).catch(() => []);
+        batchList = batRows.length > 0 ? batRows : [{ batch_cd: String(targetBatchCd).trim(), year: new Date().getFullYear() }];
       } else {
         const dbBatches = await this.ds.query(
           `SELECT COALESCE(batch_cd, code) as batch_cd, year FROM "${schema}".batches ORDER BY year DESC`,
         ).catch(() => []);
-        batchList = dbBatches.length > 0 ? dbBatches : [{ batch_cd: '2', year: 2025 }];
+        batchList = dbBatches.length > 0 ? dbBatches : [{ batch_cd: '2', year: new Date().getFullYear() }];
       }
 
       const semestersToQuery = targetSemCd ? [targetSemCd] : ['1', '2', '3', '4', '5', '6', '7', '8'];
@@ -3242,7 +3561,7 @@ export class AdminMasterService {
 
           for (const bat of batchList.slice(0, 3)) {
             const batchCd = String(bat.batch_cd).trim();
-            const batchYear = parseInt(bat.year, 10) || 2025;
+            const batchYear = parseInt(bat.year, 10) || new Date().getFullYear();
 
             for (const sem of semestersToQuery) {
               const semCd = String(sem).trim();
@@ -3262,189 +3581,42 @@ export class AdminMasterService {
                   body: JSON.stringify(payload),
                 });
                 if (res.ok) {
-                  const data = await res.json();
-                  if (Array.isArray(data) && data.length > 0) {
-                    externalSubjects = data;
+                  apiSuccessCount++;
+                  const parsed = await res.json();
+                  const list = Array.isArray(parsed)
+                    ? parsed
+                    : Array.isArray(parsed?.d)
+                      ? parsed.d
+                      : [];
+                  if (list.length > 0) {
+                    externalSubjects = list;
                   }
+                } else {
+                  apiFailCount++;
+                  lastSrmsError = `HTTP ${res.status}`;
+                  this.logger.warn(
+                    `SRMS GetAllSubjectDetail returned HTTP ${res.status} for colgcd=${cd}, coursecd=${courseCd}, branchcd=${branchCd}, batchcd=${batchCd}, semcd=${semCd}`,
+                  );
                 }
-              } catch (e) {
-                // Live portal error handled gracefully
+              } catch (e: any) {
+                apiFailCount++;
+                lastSrmsError = e?.message || 'Connection failed';
+                this.logger.warn(
+                  `SRMS GetAllSubjectDetail request failed for colgcd=${cd}, coursecd=${courseCd}, branchcd=${branchCd}, batchcd=${batchCd}, semcd=${semCd}: ${lastSrmsError}`,
+                );
               }
 
               for (const sub of externalSubjects) {
-                const subCd = String(sub.sub_cd || sub.code || '').trim();
-                const subName = String(sub.sub_name || sub.name || '').trim();
-                if (!subCd && !subName) continue;
-
-                const finalCode = subCd || (subName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).toUpperCase());
-                const subType = (sub.SubTyp || sub.type || 'THEORY').toUpperCase();
-                const isPractical = subType.includes('PRAC') || subType.includes('LAB');
-                const isTutorial = subType.includes('TUT');
-                const subAddInfo = sub.sub_addinfo || finalCode;
-                const mstSubName = sub.mst_sub_name || `${subName} ${subType}`;
-
-                // 1. Resolve / Create Department
-                let deptId: string | null = null;
-                const deptRows = await this.ds.query(
-                  `SELECT id FROM "${schema}".departments WHERE branch_cd = $1 OR code = $1 LIMIT 1`,
-                  [branchCd],
-                ).catch(() => []);
-                if (deptRows.length > 0) {
-                  deptId = deptRows[0].id;
-                } else {
-                  const newDept = await this.ds.query(
-                    `INSERT INTO "${schema}".departments (code, branch_cd, name, type, course_cd, course_name, colg_cd, is_active)
-                     VALUES ($1, $1, $2, 'Academic', $3, $4, $5, true)
-                     RETURNING id`,
-                    [branchCd, deptName, courseCd, courseName, cd],
-                  ).catch(() => []);
-                  if (newDept && newDept.length > 0) deptId = newDept[0].id;
-                }
-
-                // 2. Resolve / Create Batch
-                let batchId: string | null = null;
-                const batchRows = await this.ds.query(
-                  `SELECT id FROM "${schema}".batches WHERE batch_cd = $1 OR year = $2 OR code = $1 LIMIT 1`,
-                  [batchCd, batchYear],
-                ).catch(() => []);
-                if (batchRows.length > 0) {
-                  batchId = batchRows[0].id;
-                }
-
-                // 3. Upsert Subject in subjects table
-                let subjectId: string;
-                const existingSub = await this.ds.query(
-                  `SELECT id FROM "${schema}".subjects WHERE code = $1 OR (name = $2 AND course_cd = $3) LIMIT 1`,
-                  [finalCode, subName, courseCd],
-                ).catch(() => []);
-
-                if (existingSub && existingSub.length > 0) {
-                  subjectId = existingSub[0].id;
-                  await this.ds.query(
-                    `UPDATE "${schema}".subjects
-                     SET name = $1,
-                         department_id = COALESCE($2, department_id),
-                         batch_id = COALESCE($3, batch_id),
-                         course_cd = COALESCE($4, course_cd),
-                         course_name = COALESCE($5, course_name),
-                         branch_cd = COALESCE($6, branch_cd),
-                         batch_cd = COALESCE($7, batch_cd),
-                         sem_cd = COALESCE($8, sem_cd),
-                         semester = COALESCE($9, semester),
-                         sub_addinfo = COALESCE($10, sub_addinfo),
-                         mst_sub_name = COALESCE($11, mst_sub_name),
-                         type = $12,
-                         is_active = true
-                     WHERE id = $13`,
-                    [
-                      subName, deptId, batchId, courseCd, courseName,
-                      branchCd, batchCd, semCd, `Semester ${semCd}`,
-                      subAddInfo, mstSubName, subType, subjectId,
-                    ],
-                  );
-                } else {
-                  const insertedSub = await this.ds.query(
-                    `INSERT INTO "${schema}".subjects (
-                       code, name, department_id, batch_id, credits, type, is_longitudinal, is_active,
-                       course_cd, course_name, branch_cd, batch_cd, sem_cd, semester, sub_addinfo, mst_sub_name
-                     ) VALUES ($1, $2, $3, $4, 4, $5, false, true, $6, $7, $8, $9, $10, $11, $12, $13)
-                     RETURNING id`,
-                    [
-                      finalCode, subName, deptId, batchId, subType,
-                      courseCd, courseName, branchCd, batchCd, semCd,
-                      `Semester ${semCd}`, subAddInfo, mstSubName,
-                    ],
-                  );
-                  subjectId = insertedSub[0].id;
-                }
-
-                // 4. Resolve / Create Delivery Type
-                const dtCode = isPractical ? 'PR' : (isTutorial ? 'TUT' : 'TH');
-                const dtName = isPractical ? 'Practical' : (isTutorial ? 'Tutorial' : 'Theory');
-                let dtypeId: string;
-                const dtRows = await this.ds.query(
-                  `SELECT id FROM "${schema}".delivery_types WHERE code = $1 LIMIT 1`,
-                  [dtCode],
-                ).catch(() => []);
-                if (dtRows && dtRows.length > 0) {
-                  dtypeId = dtRows[0].id;
-                } else {
-                  const insertedDt = await this.ds.query(
-                    `INSERT INTO "${schema}".delivery_types (code, name, is_active) VALUES ($1, $2, true) RETURNING id`,
-                    [dtCode, dtName],
-                  );
-                  dtypeId = insertedDt[0].id;
-                }
-
-                // 5. Resolve / Create Professional Phase / Semester
-                const phaseOrder = parseInt(semCd, 10) || 1;
-                const phaseYear = Math.ceil(phaseOrder / 2) || 1;
-                const phaseName = `Semester ${phaseOrder}`;
-                let profId: string;
-                const profRows = await this.ds.query(
-                  `SELECT id FROM "${schema}".professional_phases 
-                   WHERE course_cd = $1 AND (phase_order = $2 OR name = $3) 
-                   LIMIT 1`,
-                  [courseCd, phaseOrder, phaseName],
-                ).catch(() => []);
-                if (profRows && profRows.length > 0) {
-                  profId = profRows[0].id;
-                } else {
-                  const insertedProf = await this.ds.query(
-                    `INSERT INTO "${schema}".professional_phases (name, phase_order, course_cd, branch_cd, academic_year, academic_system, is_active)
-                     VALUES ($1, $2, $3, $4, $5, 'semester', true)
-                     RETURNING id`,
-                    [phaseName, phaseOrder, courseCd, branchCd, phaseYear],
-                  );
-                  profId = insertedProf[0].id;
-                }
-
-                // 6. Intelligently Create / Upsert Subject Offering
-                let offeringId: string;
-                const existingOffering = await this.ds.query(
-                  `SELECT id FROM "${schema}".subject_offerings
-                   WHERE subject_id = $1 AND prof_id = $2 AND dtype_id = $3 AND batch_year = $4
-                   LIMIT 1`,
-                  [subjectId, profId, dtypeId, batchYear],
-                ).catch(() => []);
-
-                if (existingOffering && existingOffering.length > 0) {
-                  offeringId = existingOffering[0].id;
-                  await this.ds.query(
-                    `UPDATE "${schema}".subject_offerings SET is_active = true WHERE id = $1`,
-                    [offeringId],
-                  );
-                } else {
-                  const insertedOff = await this.ds.query(
-                    `INSERT INTO "${schema}".subject_offerings (subject_id, prof_id, dtype_id, batch_year, hours_allotted, is_active)
-                     VALUES ($1, $2, $3, $4, 120, true)
-                     RETURNING id`,
-                    [subjectId, profId, dtypeId, batchYear],
-                  );
-                  offeringId = insertedOff[0].id;
-                }
-
-                // 7. Intelligently Link Existing Attendance Sessions (KEEP ATTENDANCE AS IT IS)
-                await this.ds.query(
-                  `UPDATE "${schema}".attendance_sessions
-                   SET offering_id = $1
-                   WHERE subject_id = $2
-                     AND (offering_id IS NULL OR offering_id != $1)`,
-                  [offeringId, subjectId],
-                ).catch(() => {});
-
-                syncedResults.push({
-                  subjectId,
-                  subjectCode: finalCode,
-                  subjectName: subName,
-                  offeringId,
-                  dtypeCode: dtCode,
+                const synced = await this.upsertSyncedExternalSubject(schema, cd, slug, sub, {
                   courseCd,
+                  courseName,
                   branchCd,
+                  deptName,
+                  batchCd,
                   batchYear,
-                  semester: semCd,
-                  tenantSlug: slug,
+                  semCd,
                 });
+                if (synced) syncedResults.push(synced);
               }
             }
           }
@@ -3452,8 +3624,15 @@ export class AdminMasterService {
       }
     }
 
+    if (apiSuccessCount === 0 && apiFailCount > 0 && syncedResults.length === 0) {
+      throw new BadGatewayException(
+        `Could not connect to external SRMS portal API (${lastSrmsError || 'network error'}).`,
+      );
+    }
+
     this.logger.log(`syncExternalSubjects completed. Synced ${syncedResults.length} subjects/offerings with attendance linked.`);
-    return this.listSubjectOfferings(tenantSlugOrCode);
+    const offerings = await this.listSubjectOfferings(tenantSlugOrCode);
+    return { offerings, syncedCount: syncedResults.length };
   }
 
   // ─── 8. FACULTY SUBJECT LINKER ─────────────────────────────────────────────
@@ -3471,7 +3650,7 @@ export class AdminMasterService {
           created_at TIMESTAMPTZ DEFAULT NOW(),
           updated_at TIMESTAMPTZ DEFAULT NOW()
         );
-      `).catch(() => {});
+      `).catch(() => { });
       await this.ds.query(`
         ALTER TABLE "${schema}".faculty_subjects ALTER COLUMN faculty_id TYPE TEXT;
         ALTER TABLE "${schema}".faculty_subjects ALTER COLUMN subject_id TYPE TEXT;
@@ -3484,14 +3663,14 @@ export class AdminMasterService {
         ALTER TABLE "${schema}".faculty_subjects ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);
         ALTER TABLE "${schema}".faculty_subjects ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);
         ALTER TABLE "${schema}".faculty_subjects ADD COLUMN IF NOT EXISTS section VARCHAR(50);
-      `).catch(() => {});
+      `).catch(() => { });
       // Drop legacy single-column unique constraint if present to allow multiple scope linkages per faculty
       await this.ds.query(`
         ALTER TABLE "${schema}".faculty_subjects DROP CONSTRAINT IF EXISTS uq_${schema.replace(/[^a-zA-Z0-9_]/g, '_')}_fac_sub;
         DROP INDEX IF EXISTS "${schema}".uq_${schema.replace(/[^a-zA-Z0-9_]/g, '_')}_fac_sub;
         CREATE UNIQUE INDEX IF NOT EXISTS uq_${schema.replace(/[^a-zA-Z0-9_]/g, '_')}_fac_sub_scope 
         ON "${schema}".faculty_subjects (faculty_id, subject_id, COALESCE(course_cd, ''), COALESCE(branch_cd, ''), COALESCE(batch_cd, ''), COALESCE(sem_cd, ''), COALESCE(section, ''));
-      `).catch(() => {});
+      `).catch(() => { });
       // Auto-backfill course_cd, course_name, branch_cd, branch_name, batch_cd, sem_cd, section from subjects, courses, and departments
       await this.ds.query(`
         UPDATE "${schema}".faculty_subjects fs
@@ -3508,9 +3687,9 @@ export class AdminMasterService {
         LEFT JOIN "${schema}".departments d ON (d.id::text = s.department_id::text OR d.code::text = s.department_id::text OR d.branch_cd::text = s.branch_cd::text)
         WHERE (s.id::text = fs.subject_id::text OR s.code::text = fs.subject_id::text OR s.sub_addinfo::text = fs.subject_id::text)
           AND (fs.course_cd IS NULL OR fs.course_name IS NULL OR fs.course_name ILIKE 'Course %' OR fs.course_name = 'GENERAL COURSE' OR fs.sem_cd IS NULL);
-      `).catch(() => {});
+      `).catch(() => { });
       AdminMasterService.ensuredFacultySubjectSchemas.add(schema);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   async listFacultySubjects(query: { facultyId?: string; subjectId?: string; departmentId?: string; courseCd?: string; branchCd?: string }, tenantSlug?: string) {
@@ -3571,7 +3750,7 @@ export class AdminMasterService {
               college_slug: col.slug,
             });
           });
-        } catch (e) {}
+        } catch (e) { }
       }
       return allLinks;
     }
@@ -3827,7 +4006,7 @@ export class AdminMasterService {
           if (res.length > 0) {
             return { success: true, message: 'Faculty subject link removed successfully' };
           }
-        } catch (e) {}
+        } catch (e) { }
       }
       return { success: true, message: 'Faculty subject link removed successfully' };
     }
@@ -3839,7 +4018,7 @@ export class AdminMasterService {
     await this.ds.query(
       `DELETE FROM "${schema}".faculty_subjects WHERE id = $1`,
       [id],
-    ).catch(() => {});
+    ).catch(() => { });
     return { success: true, message: 'Faculty subject link removed successfully' };
   }
 
@@ -3941,7 +4120,7 @@ export class AdminMasterService {
             college_slug: col.slug,
           })),
         );
-      } catch (err) {}
+      } catch (err) { }
     }
     return allUnits;
   }
@@ -5188,7 +5367,7 @@ export class AdminMasterService {
       hasUnresolved: unresolved.length > 0,
       unresolvedCount: unresolved.length,
       unresolvedSubjects: unresolved,
-      message: unresolved.length > 0 
+      message: unresolved.length > 0
         ? `There are ${unresolved.length} unmapped subjects with attendance sessions in this phase. Admin must configure them as Combined or Separate before final eligibility can be calculated.`
         : 'All phase subjects are properly mapped.',
     };

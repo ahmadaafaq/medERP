@@ -146,6 +146,7 @@ export class SrmsController {
       user,
       query.colgcd || query.colg_cd,
       query.tenant || query.tenantSlug,
+      query.include_inactive === 'true',
     );
   }
 
@@ -162,6 +163,7 @@ export class SrmsController {
       user,
       String(body.colgcd || body.colg_cd || '').trim(),
       String(body.tenant || body.tenantSlug || '').trim(),
+      body.include_inactive === true || String(body.include_inactive) === 'true',
     );
   }
 

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { formatSubjectHeaderLabel } from '@/lib/subject-label';
 
 interface MasterOption {
   id: string;
@@ -20,10 +21,11 @@ interface MarksPreviewData {
     sec_cd: string;
   };
   examTypes: string[];
-  subjects: Array<{ id: string; code: string; name: string }>;
+  subjects: Array<{ id: string; code: string; sub_addinfo?: string; name: string }>;
   students: Array<{
     sl_no: number;
     id: string;
+    reg_no?: string;
     roll_no: string;
     registration_no: string;
     student_name: string;
@@ -761,7 +763,7 @@ export default function MarksExcelModal({
                     {/* Row 1: Base cols + Subjects */}
                     <tr>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15">sl_no</th>
-                      <th rowSpan={3} className="py-2 px-2.5 border border-white/15">roll_no</th>
+                      <th rowSpan={3} className="py-2 px-2.5 border border-white/15">reg_no</th>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15 min-w-[160px]">student_name</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">colg_cd</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">course_cd</th>
@@ -772,17 +774,17 @@ export default function MarksExcelModal({
                       {preview.subjects.map((subj, idx) => {
                         const headerColors = ['bg-[#F36C21]', 'bg-[#5B4BFF]', 'bg-teal-600', 'bg-sky-600', 'bg-violet-600', 'bg-pink-600'];
                         const bgCls = headerColors[idx % headerColors.length];
-                        const lowerName = String(subj.name || '').trim().toLowerCase();
+                        const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
                         return (
                           <th
                             key={subj.id}
                             colSpan={activeExams.length * 2}
                             className={`py-1.5 px-2.5 border border-white/15 text-center align-middle ${bgCls}`}
-                            title={subj.name}
+                            title={topLabel ? `${topLabel} (${subj.code})` : String(subj.code || '')}
                           >
-                            {lowerName && lowerName !== String(subj.code || '').toLowerCase() && (
-                              <div className="text-[9px] font-normal lowercase text-white/90 leading-tight max-w-[160px] mx-auto truncate">
-                                {lowerName}
+                            {topLabel && (
+                              <div className="text-[9px] font-medium text-white/95 leading-tight max-w-[185px] mx-auto truncate">
+                                {topLabel}
                               </div>
                             )}
                             <div className="text-[11px] font-black tracking-wide leading-tight">{subj.code}</div>
@@ -839,7 +841,7 @@ export default function MarksExcelModal({
                       return (
                         <tr key={st.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                           <td className="py-1.5 px-2.5 font-mono text-slate-400">{st.sl_no}</td>
-                          <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">{st.roll_no || '-'}</td>
+                          <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">{st.reg_no || st.registration_no || st.roll_no || '-'}</td>
                           <td className="py-1.5 px-2.5 font-bold text-slate-900 dark:text-white">{st.student_name}</td>
                           <td className="py-1.5 px-2 font-mono text-slate-500">{st.colg_cd}</td>
                           <td className="py-1.5 px-2 font-mono text-slate-500">{st.course_cd}</td>

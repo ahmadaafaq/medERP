@@ -557,6 +557,7 @@ export async function fetchSubjects(
         sub_cd: String(s.code || ''),
         sub_name: String(s.name || ''),
         mst_sub_name: String(s.name || ''),
+        sub_addinfo: s.sub_addinfo,
         department_id: s.department_id,
       }));
     }

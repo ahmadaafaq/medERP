@@ -104,9 +104,15 @@ export class AdminMasterController {
     @Query('branchcd') branchcd?: string,
     @Query('batchcd') batchcd?: string,
     @Query('semcd') semcd?: string,
+    @Query('colgcd') colgcd?: string,
   ) {
-    const data = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd);
-    return { success: true, message: 'Subjects & Offerings synced successfully (Attendance preserved)', data };
+    const result = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd, colgcd);
+    return {
+      success: true,
+      syncedCount: result.syncedCount,
+      message: 'Subjects & Offerings synced successfully (Attendance preserved)',
+      data: result.offerings,
+    };
   }
 
   @Get('subjects/sync-external')
@@ -117,9 +123,15 @@ export class AdminMasterController {
     @Query('branchcd') branchcd?: string,
     @Query('batchcd') batchcd?: string,
     @Query('semcd') semcd?: string,
+    @Query('colgcd') colgcd?: string,
   ) {
-    const data = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd);
-    return { success: true, message: 'Subjects & Offerings synced successfully (Attendance preserved)', data };
+    const result = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd, colgcd);
+    return {
+      success: true,
+      syncedCount: result.syncedCount,
+      message: 'Subjects & Offerings synced successfully (Attendance preserved)',
+      data: result.offerings,
+    };
   }
 
   @Get('subjects')
@@ -291,9 +303,15 @@ export class AdminMasterController {
     @Query('branchcd') branchcd?: string,
     @Query('batchcd') batchcd?: string,
     @Query('semcd') semcd?: string,
+    @Query('colgcd') colgcd?: string,
   ) {
-    const data = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd);
-    return { success: true, message: 'Subject Offerings synced and attendance linked successfully', data };
+    const result = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd, colgcd);
+    return {
+      success: true,
+      syncedCount: result.syncedCount,
+      message: 'Subject Offerings synced and attendance linked successfully',
+      data: result.offerings,
+    };
   }
 
   @Get('subject-offerings/sync-external')
@@ -304,9 +322,15 @@ export class AdminMasterController {
     @Query('branchcd') branchcd?: string,
     @Query('batchcd') batchcd?: string,
     @Query('semcd') semcd?: string,
+    @Query('colgcd') colgcd?: string,
   ) {
-    const data = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd);
-    return { success: true, message: 'Subject Offerings synced and attendance linked successfully', data };
+    const result = await this.adminMasterService.syncExternalSubjects(tenant, coursecd, branchcd, batchcd, semcd, colgcd);
+    return {
+      success: true,
+      syncedCount: result.syncedCount,
+      message: 'Subject Offerings synced and attendance linked successfully',
+      data: result.offerings,
+    };
   }
 
   @Get('subject-offerings')

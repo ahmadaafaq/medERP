@@ -1,0 +1,305 @@
+/**
+ * Shared student identifier & cohort matching utilities.
+ * Ensures `registration_no` (`reg_no`) is used consistently from 1st semester through final semester
+ * across Marks Excel, Attendance Excel, and Reports, while safely supporting backwards-compatible
+ * uploads and cohort-scoped lookups.
+ */
+
+export function resolvePrimaryRegNo(st: {
+  registration_no?: any;
+  stud_reg_no?: any;
+  rollno?: any;
+  roll_no?: any;
+}): string {
+  const reg = String(st?.registration_no ?? st?.stud_reg_no ?? '').trim();
+  if (reg) return reg;
+  return String(st?.rollno ?? st?.roll_no ?? '').trim();
+}
+
+export function normalizeIdentifierValue(val: any): string {
+  if (val === null || val === undefined) return '';
+  return String(val).trim();
+}
+
+export interface ExcelBaseColumns {
+  regCol: number;
+  nameCol: number;
+  colgCol: number;
+  courseCol: number;
+  branchCol: number;
+  batchCol: number;
+  semCol: number;
+  secCol: number;
+  subjectStartCol: number;
+}
+
+export function detectExcelBaseColumns(row1: any[] = []): ExcelBaseColumns {
+  const norm = (v: any) =>
+    String(v ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '_');
+
+  let regCol = 1;
+  let nameCol = 2;
+  let colgCol = 3;
+  let courseCol = 4;
+  let branchCol = 5;
+  let batchCol = 6;
+  let semCol = 7;
+  let secCol = 8;
+
+  row1.forEach((cell, idx) => {
+    const key = norm(cell);
+    if (!key) return;
+    if (['reg_no', 'registration_no', 'stud_reg_no', 'regno', 'roll_no', 'rollno'].includes(key)) {
+      regCol = idx;
+    } else if (['student_name', 'stud_name', 'name'].includes(key)) {
+      nameCol = idx;
+    } else if (['colg_cd', 'college_cd', 'college_code'].includes(key)) {
+      colgCol = idx;
+    } else if (['course_cd', 'course_code'].includes(key)) {
+      courseCol = idx;
+    } else if (['branch_cd', 'branch_code'].includes(key)) {
+      branchCol = idx;
+    } else if (['batch_cd', 'batch_code'].includes(key)) {
+      batchCol = idx;
+    } else if (['sem_cd', 'semester', 'sem'].includes(key)) {
+      semCol = idx;
+    } else if (['sec_cd', 'section_cd', 'section'].includes(key)) {
+      secCol = idx;
+    }
+  });
+
+  const maxMetaCol = Math.max(regCol, nameCol, colgCol, courseCol, branchCol, batchCol, semCol, secCol);
+  return {
+    regCol,
+    nameCol,
+    colgCol,
+    courseCol,
+    branchCol,
+    batchCol,
+    semCol,
+    secCol,
+    subjectStartCol: maxMetaCol + 1,
+  };
+}
+
+export function createCohortStudentResolver(
+  allStudents: any[],
+  cohort?: {
+    courseCd?: string;
+    branchCd?: string;
+    batchCd?: string;
+    batchYear?: string;
+    batchUuid?: string;
+    deptId?: string;
+    deptName?: string;
+  },
+) {
+  const crsLow = String(cohort?.courseCd || '').trim().toLowerCase();
+  const brLow = String(cohort?.branchCd || '').trim().toLowerCase();
+  const deptIdLow = String(cohort?.deptId || '').trim().toLowerCase();
+  const deptNameLow = String(cohort?.deptName || '').trim().toLowerCase();
+  const batchTargets = [cohort?.batchUuid, cohort?.batchCd, cohort?.batchYear]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  const inCohort = (st: any) => {
+    const stCrs = String(st.course_cd || st.sa_course_code || '').trim().toLowerCase();
+    const stSaCrsId = String(st.sa_course_id || '').trim().toLowerCase();
+    if (crsLow && crsLow !== 'all' && (stCrs || stSaCrsId)) {
+      if (stCrs !== crsLow && stSaCrsId !== crsLow) return false;
+    }
+
+    if (brLow && brLow !== 'all') {
+      const stDept = String(st.department_id || '').trim().toLowerCase();
+      const stBr = String(st.branch_id || '').trim().toLowerCase();
+      const stSaBrCode = String(st.sa_branch_code || '').trim().toLowerCase();
+      const stSaBrName = String(st.sa_branch_name || '').trim().toLowerCase();
+      if (stDept || stBr || stSaBrCode || stSaBrName) {
+        const okBranch =
+          (deptIdLow && (stDept === deptIdLow || stBr === deptIdLow)) ||
+          stBr === brLow ||
+          stDept === brLow ||
+          stSaBrCode === brLow ||
+          (deptNameLow && stSaBrName && (stSaBrName.includes(deptNameLow) || deptNameLow.includes(stSaBrName)));
+        if (!okBranch) return false;
+      }
+    }
+
+    if (batchTargets.length > 0 && !batchTargets.includes('all')) {
+      const stBatchId = String(st.batch_id || '').trim().toLowerCase();
+      const stBatchCd = String(st.batch_cd || st.sa_batch_code || '').trim().toLowerCase();
+      const stAdmYear = String(st.admission_year || '').trim().toLowerCase();
+      if (stBatchId || stBatchCd || stAdmYear) {
+        if (!batchTargets.includes(stBatchId) && !batchTargets.includes(stBatchCd) && !batchTargets.includes(stAdmYear)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  };
+
+  const hasCohortFilter = Boolean(
+    (crsLow && crsLow !== 'all') || (brLow && brLow !== 'all') || (batchTargets.length > 0 && !batchTargets.includes('all')),
+  );
+  const filteredCohort = hasCohortFilter ? allStudents.filter(inCohort) : allStudents;
+  const cohortStudents = filteredCohort.length > 0 ? filteredCohort : allStudents;
+
+  const cohortByReg = new Map<string, any>();
+  const allByReg = new Map<string, any>();
+  const cohortByRoll = new Map<string, any>();
+  const allByRoll = new Map<string, any>();
+  const nameCounts = new Map<string, number>();
+  const nameStudent = new Map<string, any>();
+
+  for (const st of allStudents) {
+    const regKey = String(st.registration_no || '').trim().toUpperCase();
+    const rollKey = String(st.rollno || '').trim().toUpperCase();
+    if (regKey && !allByReg.has(regKey)) allByReg.set(regKey, st);
+    if (rollKey && !allByRoll.has(rollKey)) allByRoll.set(rollKey, st);
+  }
+
+  for (const st of cohortStudents) {
+    const regKey = String(st.registration_no || '').trim().toUpperCase();
+    const rollKey = String(st.rollno || '').trim().toUpperCase();
+    const nameKey = String(st.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (regKey && !cohortByReg.has(regKey)) cohortByReg.set(regKey, st);
+    if (rollKey && !cohortByRoll.has(rollKey)) cohortByRoll.set(rollKey, st);
+    if (nameKey) {
+      nameCounts.set(nameKey, (nameCounts.get(nameKey) || 0) + 1);
+      nameStudent.set(nameKey, st);
+    }
+  }
+
+  const cohortUniqueByName = new Map<string, any>();
+  for (const [k, cnt] of nameCounts.entries()) {
+    if (cnt === 1 && nameStudent.has(k)) {
+      cohortUniqueByName.set(k, nameStudent.get(k));
+    }
+  }
+
+  return {
+    cohortSize: cohortStudents.length,
+    resolve(rawIdentifier: any, rawName?: any): any | null {
+      const idKey = normalizeIdentifierValue(rawIdentifier).toUpperCase();
+      if (idKey) {
+        const hit =
+          cohortByReg.get(idKey) ||
+          allByReg.get(idKey) ||
+          cohortByRoll.get(idKey) ||
+          allByRoll.get(idKey);
+        if (hit) return hit;
+      }
+      const nameKey = String(rawName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (nameKey && !idKey) {
+        return cohortUniqueByName.get(nameKey) || null;
+      }
+      // Only allow name fallback when identifier was missing/blank so mismatched reg_no cannot overwrite a different student
+      return null;
+    },
+  };
+}
+
+/**
+ * Normalizes a subject's alphanumeric code (`sub_addinfo`, e.g. `BNC501`, `BCS064`)
+ * and ignores blank/placeholder values or duplicates matching the primary `code`.
+ */
+export function cleanSubjectAddInfo(subAddInfo: any, subCode?: any): string {
+  const addInfo = String(subAddInfo ?? '').trim();
+  if (!addInfo) return '';
+  const low = addInfo.toLowerCase();
+  if (low === 'null' || low === 'undefined' || addInfo === '-') return '';
+  const code = String(subCode ?? '').trim();
+  if (code && addInfo.toLowerCase() === code.toLowerCase()) return '';
+  return addInfo;
+}
+
+/**
+ * Formats a subject's top header label as `(${sub_addinfo}) - ${sub_name}` when a distinct
+ * `sub_addinfo` is present (e.g. `(BNC501) - COI`), or `${sub_name}` otherwise.
+ */
+export function formatSubjectHeaderLabel(name: any, subAddInfo?: any, code?: any): string {
+  const rawName = String(name ?? '').trim();
+  const rawCode = String(code ?? '').trim();
+  const addInfo = cleanSubjectAddInfo(subAddInfo, rawCode);
+
+  if (addInfo) {
+    const alreadyPrefixed = rawName.toUpperCase().startsWith(`(${addInfo.toUpperCase()})`);
+    if (alreadyPrefixed) return rawName;
+    if (
+      rawName &&
+      rawName.toUpperCase() !== rawCode.toUpperCase() &&
+      rawName.toUpperCase() !== addInfo.toUpperCase()
+    ) {
+      return `(${addInfo}) - ${rawName}`;
+    }
+    return `(${addInfo})`;
+  }
+
+  if (rawName && rawName.toUpperCase() !== rawCode.toUpperCase()) {
+    return rawName;
+  }
+  return '';
+}
+
+/**
+ * Builds a lookup map of subjects keyed primarily by `code`/`id`, then by distinct
+ * `sub_addinfo` without overwriting primary code entries.
+ */
+export function buildSubjectLookupMap(allSubjects: any[]): Map<string, any> {
+  const subjectByCode = new Map<string, any>();
+  for (const s of allSubjects || []) {
+    if (s.code) subjectByCode.set(String(s.code).trim().toUpperCase(), s);
+    if (s.id) subjectByCode.set(String(s.id).trim().toUpperCase(), s);
+  }
+  for (const s of allSubjects || []) {
+    const addInfo = cleanSubjectAddInfo(s.sub_addinfo, s.code);
+    if (addInfo) {
+      const key = addInfo.toUpperCase();
+      if (!subjectByCode.has(key)) subjectByCode.set(key, s);
+    }
+  }
+  return subjectByCode;
+}
+
+/**
+ * Resolves a subject row from multi-line Excel headers such as `(BNC501) - COI\n89279`,
+ * checking the bottom `sub_cd` line first before falling back to `(sub_addinfo)`.
+ */
+export function resolveSubjectFromExcelHeader(
+  headerText: string,
+  subjectByCode: Map<string, any>,
+): any | null {
+  const raw = String(headerText || '').trim();
+  if (!raw) return null;
+
+  const exact = subjectByCode.get(raw.toUpperCase());
+  if (exact) return exact;
+
+  const lines = raw
+    .split(/[\r\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const hit = subjectByCode.get(lines[i].toUpperCase());
+    if (hit) return hit;
+  }
+
+  for (const line of lines) {
+    const match = line.match(/^\(([^)]+)\)(?:\s*-\s*(.+))?$/);
+    if (match) {
+      const hitTag = subjectByCode.get(match[1].trim().toUpperCase());
+      if (hitTag) return hitTag;
+      if (match[2]) {
+        const hitRest = subjectByCode.get(match[2].trim().toUpperCase());
+        if (hitRest) return hitRest;
+      }
+    }
+  }
+
+  return null;
+}

@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
+import { cleanSubjectAddInfo, formatSubjectHeaderLabel } from '../../../../lib/subject-label';
 
 interface College {
   id?: string;
@@ -40,6 +41,7 @@ interface Subject {
   id: string;
   code: string;
   name: string;
+  sub_addinfo?: string;
   subject_cd?: string;
 }
 
@@ -366,11 +368,17 @@ export default function MISAttendanceReportsPage() {
       if (subRes && subRes.ok) {
         const j = await subRes.json();
         const list = Array.isArray(j) ? j : j.data || [];
-        const mappedSubs = list.map((s: any) => ({
-          id: String(s.subject_cd || s.id || s.code),
-          code: String(s.code || s.subject_cd || s.id),
-          name: s.name || s.subject_name || `Subject ${s.code}`,
-        }));
+        const mappedSubs = list.map((s: any) => {
+          const code = String(s.code || s.subject_cd || s.id || '');
+          const rawAdd = String(s.sub_addinfo ?? '').trim();
+          const subAddinfo = rawAdd && rawAdd !== '-' && rawAdd.toLowerCase() !== 'null' && rawAdd.toLowerCase() !== code.toLowerCase() ? rawAdd : undefined;
+          return {
+            id: String(s.subject_cd || s.id || s.code),
+            code,
+            sub_addinfo: subAddinfo,
+            name: s.name || s.subject_name || `Subject ${s.code}`,
+          };
+        });
         setSubjects(mappedSubs);
       }
     } catch (err) {
@@ -449,11 +457,15 @@ export default function MISAttendanceReportsPage() {
       if (srmsRes && srmsRes.ok) {
         const json = await srmsRes.json();
         if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          const subList: Subject[] = (json.subjectList || []).map((s: any) => ({
-            id: String(s.sub_cd || s.id || s.code),
-            code: String(s.sub_cd || s.code || s.id),
-            name: s.sub_name || s.name || `Subject ${s.sub_cd}`,
-          }));
+          const subList: Subject[] = (json.subjectList || []).map((s: any) => {
+            const code = String(s.sub_cd || s.code || s.id || '');
+            return {
+              id: String(s.sub_cd || s.id || s.code),
+              code,
+              sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, code) || undefined,
+              name: s.sub_name || s.name || `Subject ${s.sub_cd}`,
+            };
+          });
 
           if (subList.length > 0) {
             setSubjects(subList);
@@ -494,7 +506,7 @@ export default function MISAttendanceReportsPage() {
 
             return {
               student_id: String(stud.stud_reg_no || stud.stud_roll_no || Math.random()),
-              rollno: stud.stud_roll_no || stud.stud_reg_no,
+              rollno: stud.stud_reg_no || stud.stud_roll_no,
               registration_no: stud.stud_reg_no,
               name: stud.stud_name || 'Student',
               subjects: attRecord,
@@ -543,7 +555,7 @@ export default function MISAttendanceReportsPage() {
 
             return {
               student_id: String(stud.stud_reg_no || stud.stud_roll_no || Math.random()),
-              rollno: stud.stud_roll_no || stud.stud_reg_no,
+              rollno: stud.stud_reg_no || stud.stud_roll_no,
               registration_no: stud.stud_reg_no,
               name: stud.stud_name || 'Student',
               total_classes: tCount,
@@ -702,10 +714,19 @@ export default function MISAttendanceReportsPage() {
     let rows: string[][] = [];
 
     if (reportMode === 'matrix' && matrixReport) {
-      headers = ['S.No', 'Reg No / Roll No', 'Student Name', ...matrixReport.subjects.map((s) => `${s.name} (${s.code})`), 'Cumulative %'];
+      headers = [
+        'S.No',
+        'Reg No',
+        'Student Name',
+        ...matrixReport.subjects.map((s) => {
+          const topLabel = formatSubjectHeaderLabel(s.name, s.sub_addinfo, s.code);
+          return topLabel ? `${topLabel} (${s.code})` : `${s.name} (${s.code})`;
+        }),
+        'Cumulative %',
+      ];
       rows = filteredMatrixStudents.map((st, idx) => [
         `"${idx + 1}"`,
-        `"${st.rollno || st.registration_no || ''}"`,
+        `"${st.registration_no || st.rollno || ''}"`,
         `"${st.name}"`,
         ...matrixReport.subjects.map((sub) => {
           const info = st.subjects[sub.id] || st.subjects[sub.code];
@@ -714,10 +735,10 @@ export default function MISAttendanceReportsPage() {
         `"${st.overallPct}%"`,
       ]);
     } else {
-      headers = ['S.No', 'Reg No / Roll No', 'Student Name', 'Conducted Classes', 'Present', 'Absent', 'Attendance %', 'NMC Compliance Status'];
+      headers = ['S.No', 'Reg No', 'Student Name', 'Conducted Classes', 'Present', 'Absent', 'Attendance %', 'NMC Compliance Status'];
       rows = filteredRoster.map((r, idx) => [
         `"${idx + 1}"`,
-        `"${r.rollno || r.registration_no || ''}"`,
+        `"${r.registration_no || r.rollno || ''}"`,
         `"${r.name}"`,
         `"${r.total_classes}"`,
         `"${r.present}"`,
@@ -992,11 +1013,14 @@ export default function MISAttendanceReportsPage() {
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold cursor-pointer truncate focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="all">All Subjects Combined</option>
-                  {subjects.map((s) => (
-                    <option key={s.id || s.code} value={s.id || s.code}>
-                      [{s.code}] {s.name}
-                    </option>
-                  ))}
+                  {subjects.map((s) => {
+                    const lbl = formatSubjectHeaderLabel(s.name, s.sub_addinfo, s.code) || s.name;
+                    return (
+                      <option key={s.id || s.code} value={s.id || s.code}>
+                        [{s.code}] {lbl}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>
@@ -1139,7 +1163,7 @@ export default function MISAttendanceReportsPage() {
                     <thead className="bg-slate-100/80 dark:bg-slate-950/80 text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 print:bg-slate-100 print:text-slate-900">
                       <tr>
                         <th className="p-3.5 text-center w-12">S.No</th>
-                        <th className="p-3.5">Reg No / Roll No</th>
+                        <th className="p-3.5">Reg No</th>
                         <th className="p-3.5">Student Name</th>
                         <th className="p-3.5 text-center">Conducted Classes</th>
                         <th className="p-3.5 text-center">Present / Absent</th>
@@ -1243,18 +1267,19 @@ export default function MISAttendanceReportsPage() {
                     <thead className="bg-slate-100/80 dark:bg-slate-950/80 text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 print:bg-slate-100 print:text-slate-900">
                       <tr>
                         <th className="p-3.5 text-center w-12">S.No</th>
-                        <th className="p-3.5">Reg No / Roll No</th>
+                        <th className="p-3.5">Reg No</th>
                         <th className="p-3.5">Student Name</th>
                         {(matrixReport?.subjects || []).map((sub) => {
                           const isMerged = Boolean((sub as any).is_merged || (sub as any).merged_children?.length);
+                          const topLabel = formatSubjectHeaderLabel(sub.name, sub.sub_addinfo, sub.code) || sub.name;
                           return (
-                            <th key={sub.id || sub.code} className="p-3.5 text-center">
+                            <th key={sub.id || sub.code} className="p-3.5 text-center" title={`${topLabel} (${sub.code})`}>
                               <div className="flex flex-col items-center gap-0.5">
                                 <span className="font-extrabold flex items-center gap-1">
                                   {isMerged && <span title="Subject Merge Active (Multi-Year Cumulative Roll-Up)">🔀</span>}
-                                  {sub.name}
+                                  {topLabel}
                                 </span>
-                                <span className="text-[9px] text-slate-500 font-mono font-bold">({sub.code})</span>
+                                <span className="text-[10px] text-slate-700 dark:text-slate-300 font-mono font-black">{sub.code}</span>
                                 {isMerged && (
                                   <span className="mt-0.5 px-1.5 py-0.2 rounded-full text-[8px] font-black uppercase bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
                                     Merged ({((sub as any).merged_children || []).length} components)

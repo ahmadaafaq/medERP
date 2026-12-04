@@ -88,7 +88,7 @@ export class AnalyticsService {
     const [paperResults, bulkMarkResults] = await Promise.all([
       this.ds.query(
         `SELECT sr.id, sr.marks_obtained, sr.practical_mark, sr.is_pass, sr.eval_status, sr.created_at,
-                s.name as student_name, s.rollno as roll_no,
+                s.name as student_name, COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) as roll_no,
                 ep.name as paper_name, ep.code as paper_code, COALESCE(ep.max_marks, 100) as max_marks
          FROM "${schema}".student_results sr
          LEFT JOIN "${schema}".students s ON s.id::text = sr.student_id::text
@@ -101,7 +101,7 @@ export class AnalyticsService {
         `SELECT m.id, m.obt_marks as marks_obtained, 0 as practical_mark,
                 CASE WHEN m.total_marks > 0 AND (m.obt_marks / m.total_marks) >= 0.4 THEN true ELSE false END as is_pass,
                 'EVALUATED' as eval_status, m.updated_at as created_at,
-                s.name as student_name, COALESCE(NULLIF(s.rollno, ''), s.registration_no) as roll_no,
+                s.name as student_name, COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) as roll_no,
                 CONCAT(COALESCE(sub.name, m.subject_code, 'Subject'), ' (', m.exam_type, ')') as paper_name,
                 COALESCE(sub.code, m.subject_code, m.exam_type) as paper_code,
                 COALESCE(m.total_marks, 100) as max_marks
