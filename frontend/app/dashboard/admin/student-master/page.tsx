@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 
-const ActionButtons = ({ onView, onEdit, onDelete }: { onView: () => void, onEdit: () => void, onDelete: () => void }) => (
+const ActionButtons = ({ onView, onEdit, onDelete }: { onView: () => void, onEdit: () => void, onDelete?: () => void }) => (
   <div className="flex items-center justify-end gap-1.5">
     <button
       onClick={onView}
@@ -27,15 +27,17 @@ const ActionButtons = ({ onView, onEdit, onDelete }: { onView: () => void, onEdi
         <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.83 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
       </svg>
     </button>
-    <button
-      onClick={onDelete}
-      className="p-1.5 text-[var(--color-danger)] hover:text-white bg-[var(--color-danger-tint)] hover:bg-[var(--color-danger)] rounded-lg transition-all"
-      title="Delete"
-    >
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-      </svg>
-    </button>
+    {onDelete && (
+      <button
+        onClick={onDelete}
+        className="p-1.5 text-[var(--color-danger)] hover:text-white bg-[var(--color-danger-tint)] hover:bg-[var(--color-danger)] rounded-lg transition-all"
+        title="Delete"
+      >
+        <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+        </svg>
+      </button>
+    )}
   </div>
 );
 
@@ -136,6 +138,7 @@ interface Student {
   rollno?: string;
   registration_no: string;
   is_active: boolean;
+  admission_status?: string;
   created_at: string;
   college_name: string;
   course_code: string;
@@ -249,15 +252,14 @@ const SRMS_STUDENT_COLLEGE_OPTIONS = [
 ];
 
 const SRMS_STUDENT_COURSE_OPTIONS = [
-  { course_cd: '2', label: '[Course 2] B.Tech / B.Pharm' },
-  { course_cd: '1', label: '[Course 1] B.Tech (Core Branches)' },
-  { course_cd: '13', label: '[Course 13] BCA (Computer Applications)' },
-  { course_cd: '31', label: '[Course 31] BBA (Business Administration)' },
-  { course_cd: '3', label: '[Course 3] MCA (Master of Computer Applications)' },
-  { course_cd: '4', label: '[Course 4] MBA (Management Studies)' },
-  { course_cd: '5', label: '[Course 5] M.Tech' },
-  { course_cd: '6', label: '[Course 6] M.Pharm' },
-  { course_cd: '21', label: '[Course 21] M.Pharm (Specialized Pharmaceutics)' },
+  { course_cd: '1', label: '[#1] B.TECH.' },
+  { course_cd: '2', label: '[#2] B.PHARM.' },
+  { course_cd: '3', label: '[#3] MCA' },
+  { course_cd: '4', label: '[#4] MBA' },
+  { course_cd: '5', label: '[#5] M.TECH.' },
+  { course_cd: '6', label: '[#6] M. PHARM.' },
+  { course_cd: '12', label: '[#12] BBA' },
+  { course_cd: '13', label: '[#13] BCA' },
 ];
 
 const SRMS_STUDENT_BATCH_OPTIONS = [
@@ -309,6 +311,7 @@ export default function StudentMasterPage() {
   const [selectedSession, setSelectedSession] = useState('all');
   const [selectedResidency, setSelectedResidency] = useState('all');
   const [selectedGroup, setSelectedGroup] = useState('all');
+  const [selectedStatus, setSelectedStatus] = useState<'active' | 'inactive' | 'all'>('active');
   const [linkedOnly, setLinkedOnly] = useState(false);
 
   // View Mode switcher ('roster' vs 'linker') and phase/group linker state
@@ -321,6 +324,9 @@ export default function StudentMasterPage() {
   const [targetGroupId, setTargetGroupId] = useState('');
   const [isLinking, setIsLinking] = useState(false);
   const [isGroupLinking, setIsGroupLinking] = useState(false);
+  const [isAdminRole, setIsAdminRole] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
 
   const [metadataLoading, setMetadataLoading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -330,6 +336,33 @@ export default function StudentMasterPage() {
     setToast({ type, message });
     setTimeout(() => setToast(null), 5000);
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const storedRole = (localStorage.getItem('role') || '').toUpperCase().trim();
+      const userObj = JSON.parse(localStorage.getItem('user') || '{}');
+      const userRole = String(userObj?.role || '').toUpperCase().trim();
+      const assignedRoles: string[] = Array.isArray(userObj?.assigned_roles)
+        ? userObj.assigned_roles.map((r: any) => String(r).toUpperCase().trim())
+        : [];
+      let jwtRole = '';
+      const token = localStorage.getItem('token') || '';
+      if (token.includes('.')) {
+        const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const payload = JSON.parse(atob(b64));
+        jwtRole = String(payload?.role || '').toUpperCase().trim();
+      }
+      const resolvedRole = jwtRole || userRole || storedRole;
+      const adminRoles = ['ADMIN', 'COLLEGE_ADMIN', 'SUPER_ADMIN'];
+      setIsAdminRole(
+        adminRoles.includes(resolvedRole) || assignedRoles.some((r) => adminRoles.includes(r)),
+      );
+    } catch {
+      const fallbackRole = (localStorage.getItem('role') || '').toUpperCase().trim();
+      setIsAdminRole(['ADMIN', 'COLLEGE_ADMIN', 'SUPER_ADMIN'].includes(fallbackRole));
+    }
+  }, []);
 
   // SRMS Live Student Sync Modal States
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
@@ -343,7 +376,7 @@ export default function StudentMasterPage() {
   const [syncSessionsList, setSyncSessionsList] = useState<any[]>(SRMS_STUDENT_SESSION_OPTIONS);
   const [syncSessionCd, setSyncSessionCd] = useState('16');
   const [syncType, setSyncType] = useState('');
-  const [syncArrstdsts, setSyncArrstdsts] = useState('0');
+  const [syncArrstdsts, setSyncArrstdsts] = useState("'1'");
   const [syncEndpointUrl, setSyncEndpointUrl] = useState('https://myportal.srms.ac.in/SRMSERP/FeeAdmin/GetColgWiseStudDt2');
   const [isEditingEndpoint, setIsEditingEndpoint] = useState(false);
   const [customPayloadText, setCustomPayloadText] = useState('');
@@ -618,13 +651,28 @@ export default function StudentMasterPage() {
       const sessList = Array.isArray(sess) ? sess : (sess.data || []);
       const brList = Array.isArray(branches) ? branches : (branches.data || []);
 
-      const mappedCourses: Course[] = crsList.map((c: any) => ({
-        id: String(c.course_cd || c.code || c.id),
-        code: String(c.course_cd || c.code || c.id),
-        course_cd: String(c.course_cd || c.code || c.id),
-        name: c.name || c.course_name,
-        college_id: c.college_id || c.colg_cd,
-      }));
+      const courseSeen = new Set<string>();
+      const mappedCourses: Course[] = [];
+      for (const c of crsList) {
+        if (!c || c.is_active === false) continue;
+        const rawCode = String(c.course_cd || c.code || c.id || '').trim();
+        const dedupKey = rawCode.toLowerCase();
+        if (!dedupKey || courseSeen.has(dedupKey)) continue;
+        courseSeen.add(dedupKey);
+        mappedCourses.push({
+          id: rawCode,
+          code: rawCode,
+          course_cd: rawCode,
+          name: String(c.name || c.course_name || `Course ${rawCode}`).trim(),
+          college_id: c.college_id || c.colg_cd,
+        });
+      }
+      mappedCourses.sort((a, b) => {
+        const na = Number(a.course_cd || a.code);
+        const nb = Number(b.course_cd || b.code);
+        if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+        return String(a.name).localeCompare(String(b.name));
+      });
 
       const mappedBatches: Batch[] = batsList.map((b: any) => ({
         id: String(b.batch_cd || b.code || b.batch_name || b.year || b.id),
@@ -707,6 +755,7 @@ export default function StudentMasterPage() {
 
   // When filter console college changes, load that college's data & fetch students
   const handleFilterCollegeChange = async (cId: string) => {
+    setSelectedStudentIds([]);
     setSelectedCollege(cId);
     setSelectedCourse('all');
     setSelectedBatch('all');
@@ -868,7 +917,7 @@ export default function StudentMasterPage() {
           jwtTenantSlug = payload?.tenant_slug || payload?.tenantId || null;
           jwtColgCd = payload?.colg_cd ? String(payload.colg_cd) : null;
         }
-      } catch {}
+      } catch { }
 
       // 1. Fetch all colleges (tenants) from public schema
       const resCol = await fetch(`${API_BASE}/college-master/colleges`, { headers });
@@ -997,6 +1046,7 @@ export default function StudentMasterPage() {
     groupId?: string;
     professionalPhase?: string;
     linkedOnly?: boolean;
+    status?: 'active' | 'inactive' | 'all';
     search?: string;
   }) => {
     setLoading(true);
@@ -1014,6 +1064,7 @@ export default function StudentMasterPage() {
       const grpId = overrides?.groupId !== undefined ? overrides.groupId : selectedGroup;
       const profFilter = overrides?.professionalPhase !== undefined ? overrides.professionalPhase : selectedProfessionalFilter;
       const lkOnly = overrides?.linkedOnly !== undefined ? overrides.linkedOnly : linkedOnly;
+      const statusVal = overrides?.status !== undefined ? overrides.status : selectedStatus;
       const qSearch = overrides?.search !== undefined ? overrides.search : searchQuery;
 
       const buildUrl = (tenant: string, skipCollegeFilter = false) => {
@@ -1030,11 +1081,19 @@ export default function StudentMasterPage() {
           url += `&courseId=${encodeURIComponent(crsObj?.course_cd || crsObj?.code || crsId)}`;
         }
         if (batId !== 'all') {
-          const batObj = filterBatches.find(b => b.batch_cd === batId || b.code === batId || String(b.year) === batId || b.id === batId);
+          const batObj = filterBatches.find(
+            (b) =>
+              (crsId === 'all' || !b.course_cd || String(b.course_cd) === String(crsId)) &&
+              (b.batch_cd === batId || b.code === batId || String(b.year) === batId || b.id === batId),
+          ) || filterBatches.find(b => b.batch_cd === batId || b.code === batId || String(b.year) === batId || b.id === batId);
           url += `&batchId=${encodeURIComponent(batObj?.batch_cd || batObj?.code || batId)}`;
         }
         if (brId !== 'all') {
-          const brObj = filterBranches.find(b => b.branch_cd === brId || b.code === brId || b.id === brId);
+          const brObj = filterBranches.find(
+            (b) =>
+              (crsId === 'all' || !b.course_cd || String(b.course_cd) === String(crsId)) &&
+              (b.branch_cd === brId || b.code === brId || b.id === brId),
+          ) || filterBranches.find(b => b.branch_cd === brId || b.code === brId || b.id === brId);
           url += `&branchId=${encodeURIComponent(brObj?.branch_cd || brObj?.code || brId)}`;
         }
         if (sessId !== 'all') {
@@ -1045,6 +1104,7 @@ export default function StudentMasterPage() {
         if (grpId !== 'all') url += `&groupId=${encodeURIComponent(grpId)}`;
         if (profFilter !== 'all') url += `&professionalPhase=${encodeURIComponent(profFilter)}`;
         if (lkOnly) url += `&linkedOnly=true`;
+        if (statusVal) url += `&status=${encodeURIComponent(statusVal)}`;
         return url;
       };
 
@@ -1092,6 +1152,8 @@ export default function StudentMasterPage() {
         return true;
       });
       setStudents(deduped);
+      const validIds = new Set(deduped.map((s) => s.id));
+      setSelectedStudentIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch (err) {
       console.error('Failed to fetch students', err);
     } finally {
@@ -1143,6 +1205,10 @@ export default function StudentMasterPage() {
   };
 
   const handleDelete = async (studentId: string) => {
+    if (!isAdminRole) {
+      showToast('error', 'Only Admin roles can delete student records.');
+      return;
+    }
     if (!window.confirm('Are you sure you want to delete this student record? This operation is irreversible.')) {
       return;
     }
@@ -1151,12 +1217,13 @@ export default function StudentMasterPage() {
       const tenantSlug = getActiveTenantSlug();
       const res = await fetch(`${API_BASE}/student-master/${studentId}?tenant=${tenantSlug}`, {
         method: 'DELETE',
-        headers: { 
+        headers: {
           'Authorization': `Bearer ${token}`,
           'x-tenant-slug': tenantSlug,
         },
       });
       if (res.ok) {
+        setSelectedStudentIds((prev) => prev.filter((id) => id !== studentId));
         showToast('success', 'Student profile deleted successfully from database.');
         fetchStudents();
       } else {
@@ -1166,6 +1233,49 @@ export default function StudentMasterPage() {
     } catch (err: any) {
       console.error('Failed to delete student', err);
       showToast('error', err?.message || 'Network error while deleting student record.');
+    }
+  };
+
+  const handleExecuteBulkDelete = async () => {
+    if (!isAdminRole) {
+      showToast('error', 'Only Admin roles can bulk delete student records.');
+      return;
+    }
+    if (selectedStudentIds.length === 0) {
+      showToast('error', 'Please select at least one student record to delete.');
+      return;
+    }
+    setIsBulkDeleting(true);
+    try {
+      const token = localStorage.getItem('token') || '';
+      const tenantSlug = selectedCollege === 'all' ? 'all' : getActiveTenantSlug();
+      const res = await fetch(`${API_BASE}/student-master/bulk-delete?tenant=${encodeURIComponent(tenantSlug)}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'x-tenant-slug': tenantSlug,
+        },
+        body: JSON.stringify({ studentIds: selectedStudentIds }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const deletedCnt = Number(json.deletedCount ?? selectedStudentIds.length);
+        setIsDeleteConfirmOpen(false);
+        setSelectedStudentIds([]);
+        showToast(
+          'success',
+          `Deleted ${deletedCnt} student record${deletedCnt === 1 ? '' : 's'} cleanly from PostgreSQL. Ready to re-fetch from SRMS.`,
+        );
+        await fetchStudents();
+      } else {
+        showToast('error', json.message || 'Failed to bulk delete selected student records.');
+      }
+    } catch (err: any) {
+      console.error('Failed to bulk delete students', err);
+      showToast('error', err?.message || 'Network error while deleting selected student records.');
+    } finally {
+      setIsBulkDeleting(false);
     }
   };
 
@@ -1323,6 +1433,14 @@ export default function StudentMasterPage() {
     setCurrentStep((prev) => Math.max(prev - 1, 1));
   };
 
+  const getSyncRequestHeaders = (slug: string, includeJson = false): Record<string, string> => {
+    const token = typeof window !== 'undefined' ? (localStorage.getItem('token') || '') : '';
+    const headers: Record<string, string> = { 'x-tenant-slug': slug };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    return headers;
+  };
+
   const buildCurrentPayload = (
     colg = syncColgCd,
     crs = syncCourseCd,
@@ -1341,27 +1459,43 @@ export default function StudentMasterPage() {
       branchcd: cleanBr,
       type: typ,
       sessioncd: String(sess || '16'),
-      arrstdsts: arr || '0',
+      arrstdsts: arr || "'1'",
     };
   };
 
   const fetchSyncCourses = async (colgCd: string) => {
-    const slug = getActiveTenantSlug() || 'srms-cet-bareilly';
+    const matchedCol = colleges.find(
+      (c) => String(c.colg_cd || c.code || '').trim() === String(colgCd || '').trim(),
+    );
+    const slug = matchedCol?.slug || getActiveTenantSlug() || 'srms-cet-bareilly';
     try {
-      const res = await fetch(`/api/srms/courses?colgcd=${colgCd}&tenant=${slug}`);
+      const res = await fetch(`/api/srms/courses?colgcd=${colgCd}&tenant=${slug}`, {
+        headers: getSyncRequestHeaders(slug),
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
-          const mapped = data.map((c: any) => ({
-            code: String(c.course_cd || c.code || c.id),
-            name: c.course_name || c.name || `Course ${c.course_cd}`,
-            colg_cd: String(c.colg_cd || colgCd),
-          }));
-          setSyncCoursesList(mapped);
-          return mapped;
+          const seen = new Set<string>();
+          const mapped: any[] = [];
+          for (const c of data) {
+            if (!c || c.is_active === false) continue;
+            const code = String(c.course_cd || c.code || c.id || '').trim();
+            const key = code.toLowerCase();
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            mapped.push({
+              code,
+              name: c.course_name || c.name || `Course ${code}`,
+              colg_cd: String(c.colg_cd || colgCd),
+            });
+          }
+          if (mapped.length > 0) {
+            setSyncCoursesList(mapped);
+            return mapped;
+          }
         }
       }
-    } catch {}
+    } catch { }
     const fallback = SRMS_STUDENT_COURSE_OPTIONS.map(c => ({ code: c.course_cd, name: c.label.replace(/^\[.*?\]\s*/, ''), colg_cd: colgCd }));
     setSyncCoursesList(fallback);
     return fallback;
@@ -1370,7 +1504,9 @@ export default function StudentMasterPage() {
   const fetchSyncBatches = async (colgCd: string, courseCd: string) => {
     const slug = getActiveTenantSlug() || 'srms-cet-bareilly';
     try {
-      const res = await fetch(`/api/srms/batches?colgcd=${colgCd}&coursecd=${courseCd}&tenant=${slug}`);
+      const res = await fetch(`/api/srms/batches?colgcd=${colgCd}&coursecd=${courseCd}&tenant=${slug}`, {
+        headers: getSyncRequestHeaders(slug),
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -1389,7 +1525,7 @@ export default function StudentMasterPage() {
           return mapped;
         }
       }
-    } catch {}
+    } catch { }
 
     let fallback: any[] = [];
     if (courseCd === '13') {
@@ -1413,7 +1549,9 @@ export default function StudentMasterPage() {
   const fetchSyncBranches = async (colgCd: string, courseCd: string) => {
     const slug = getActiveTenantSlug() || 'srms-cet-bareilly';
     try {
-      const res = await fetch(`/api/srms/branches?colgcd=${colgCd}&coursecd=${courseCd}&tenant=${slug}`);
+      const res = await fetch(`/api/srms/branches?colgcd=${colgCd}&coursecd=${courseCd}&tenant=${slug}`, {
+        headers: getSyncRequestHeaders(slug),
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -1433,7 +1571,7 @@ export default function StudentMasterPage() {
           return mapped;
         }
       }
-    } catch {}
+    } catch { }
 
     const fallback = SRMS_STUDENT_BRANCH_OPTIONS.map(b => ({
       branch_cd: b.branch_cd.startsWith("'") ? b.branch_cd : `'${b.branch_cd}'`,
@@ -1445,28 +1583,61 @@ export default function StudentMasterPage() {
     return fallback;
   };
 
+  const fetchSyncSessions = async (colgCd: string) => {
+    const slug = getActiveTenantSlug() || 'srms-cet-bareilly';
+    try {
+      const res = await fetch(`/api/srms/sessions?colgcd=${colgCd}&tenant=${slug}`, {
+        headers: getSyncRequestHeaders(slug),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+        if (list.length > 0) {
+          const mapped = list.map((s: any) => {
+            const code = String(s.session_cd || s.code || s.id || '16').replace(/'/g, '').trim();
+            const labelName = String(s.session_name || s.name || `Session ${code}`).trim();
+            return {
+              session_cd: code,
+              label: labelName.includes('Code') ? labelName : `${labelName} (Code ${code})`,
+            };
+          });
+          setSyncSessionsList(mapped);
+          return mapped;
+        }
+      }
+    } catch { }
+    setSyncSessionsList(SRMS_STUDENT_SESSION_OPTIONS);
+    return SRMS_STUDENT_SESSION_OPTIONS;
+  };
+
   const handleOpenSyncModal = async () => {
     setIsSyncModalOpen(true);
     setSyncResult(null);
     setLoadingSyncMetadata(true);
+    setSyncArrstdsts("'1'");
 
     try {
       const currentColg = syncColgCd || '1';
-      const courses = await fetchSyncCourses(currentColg);
-      const currentCrs = courses.find(c => c.code === syncCourseCd)?.code || courses[0]?.code || '1';
+      const [courses, sessions] = await Promise.all([
+        fetchSyncCourses(currentColg),
+        fetchSyncSessions(currentColg),
+      ]);
+      const currentCrs = courses.find((c: any) => c.code === syncCourseCd)?.code || courses[0]?.code || '1';
+      const currentSess = sessions.find((s: any) => s.session_cd === syncSessionCd)?.session_cd || sessions[0]?.session_cd || '16';
       setSyncCourseCd(currentCrs);
+      setSyncSessionCd(currentSess);
 
       const [batches, branches] = await Promise.all([
         fetchSyncBatches(currentColg, currentCrs),
         fetchSyncBranches(currentColg, currentCrs),
       ]);
 
-      const currentBat = batches.find(b => b.year === '2025' || b.raw_cd === '18' || b.raw_cd === '2')?.batch_cd || batches[0]?.batch_cd || "'18'";
+      const currentBat = batches.find(b => b.year === '2025')?.batch_cd || batches[0]?.batch_cd || "'18'";
       const currentBr = branches[0]?.branch_cd || "'1'";
       setSyncBatchCd(currentBat);
       setSyncBranchCd(currentBr);
 
-      const payloadObj = buildCurrentPayload(currentColg, currentCrs, currentBat, currentBr, syncSessionCd, syncType, syncArrstdsts);
+      const payloadObj = buildCurrentPayload(currentColg, currentCrs, currentBat, currentBr, currentSess, syncType, "'1'");
       setCustomPayloadText(JSON.stringify(payloadObj, null, 2));
     } finally {
       setLoadingSyncMetadata(false);
@@ -1476,22 +1647,28 @@ export default function StudentMasterPage() {
   const handleSyncCollegeChange = async (newColg: string) => {
     setSyncColgCd(newColg);
     setLoadingSyncMetadata(true);
+    setSyncArrstdsts("'1'");
     try {
-      const courses = await fetchSyncCourses(newColg);
+      const [courses, sessions] = await Promise.all([
+        fetchSyncCourses(newColg),
+        fetchSyncSessions(newColg),
+      ]);
       const firstCrs = courses[0]?.code || '1';
+      const firstSess = sessions.find((s: any) => s.session_cd === syncSessionCd)?.session_cd || sessions[0]?.session_cd || '16';
       setSyncCourseCd(firstCrs);
+      setSyncSessionCd(firstSess);
 
       const [batches, branches] = await Promise.all([
         fetchSyncBatches(newColg, firstCrs),
         fetchSyncBranches(newColg, firstCrs),
       ]);
 
-      const defaultBat = batches.find(b => b.year === '2025' || b.raw_cd === '18' || b.raw_cd === '2')?.batch_cd || batches[0]?.batch_cd || "'18'";
+      const defaultBat = batches.find(b => b.year === '2025')?.batch_cd || batches[0]?.batch_cd || "'18'";
       const defaultBr = branches[0]?.branch_cd || "'1'";
       setSyncBatchCd(defaultBat);
       setSyncBranchCd(defaultBr);
 
-      const payload = buildCurrentPayload(newColg, firstCrs, defaultBat, defaultBr, syncSessionCd, syncType, syncArrstdsts);
+      const payload = buildCurrentPayload(newColg, firstCrs, defaultBat, defaultBr, firstSess, syncType, "'1'");
       setCustomPayloadText(JSON.stringify(payload, null, 2));
     } finally {
       setLoadingSyncMetadata(false);
@@ -1501,18 +1678,19 @@ export default function StudentMasterPage() {
   const handleSyncCourseChange = async (newCrs: string) => {
     setSyncCourseCd(newCrs);
     setLoadingSyncMetadata(true);
+    setSyncArrstdsts("'1'");
     try {
       const [batches, branches] = await Promise.all([
         fetchSyncBatches(syncColgCd, newCrs),
         fetchSyncBranches(syncColgCd, newCrs),
       ]);
 
-      const defaultBat = batches.find(b => b.year === '2025' || b.raw_cd === '18' || b.raw_cd === '2')?.batch_cd || batches[0]?.batch_cd || "'18'";
+      const defaultBat = batches.find(b => b.year === '2025')?.batch_cd || batches[0]?.batch_cd || "'18'";
       const defaultBr = branches[0]?.branch_cd || "'1'";
       setSyncBatchCd(defaultBat);
       setSyncBranchCd(defaultBr);
 
-      const payload = buildCurrentPayload(syncColgCd, newCrs, defaultBat, defaultBr, syncSessionCd, syncType, syncArrstdsts);
+      const payload = buildCurrentPayload(syncColgCd, newCrs, defaultBat, defaultBr, syncSessionCd, syncType, "'1'");
       setCustomPayloadText(JSON.stringify(payload, null, 2));
     } finally {
       setLoadingSyncMetadata(false);
@@ -1521,19 +1699,19 @@ export default function StudentMasterPage() {
 
   const handleSyncBatchChange = (newBat: string) => {
     setSyncBatchCd(newBat);
-    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, newBat, syncBranchCd, syncSessionCd, syncType, syncArrstdsts);
+    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, newBat, syncBranchCd, syncSessionCd, syncType, "'1'");
     setCustomPayloadText(JSON.stringify(payload, null, 2));
   };
 
   const handleSyncBranchChange = (newBr: string) => {
     setSyncBranchCd(newBr);
-    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, newBr, syncSessionCd, syncType, syncArrstdsts);
+    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, newBr, syncSessionCd, syncType, "'1'");
     setCustomPayloadText(JSON.stringify(payload, null, 2));
   };
 
   const handleSyncSessionChange = (newSess: string) => {
     setSyncSessionCd(newSess);
-    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, syncBranchCd, newSess, syncType, syncArrstdsts);
+    const payload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, syncBranchCd, newSess, syncType, "'1'");
     setCustomPayloadText(JSON.stringify(payload, null, 2));
   };
 
@@ -1554,12 +1732,13 @@ export default function StudentMasterPage() {
           return;
         }
       } else {
-        parsedPayload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, syncBranchCd, syncSessionCd, syncType, syncArrstdsts);
+        parsedPayload = buildCurrentPayload(syncColgCd, syncCourseCd, syncBatchCd, syncBranchCd, syncSessionCd, syncType, "'1'");
       }
+      parsedPayload.arrstdsts = "'1'";
 
       const res = await fetch('/api/srms/students/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getSyncRequestHeaders(tenantSlug, true),
         body: JSON.stringify({
           endpointUrl: syncEndpointUrl,
           customPayload: parsedPayload,
@@ -1569,7 +1748,7 @@ export default function StudentMasterPage() {
           branchcd: parsedPayload.branchcd || syncBranchCd,
           sessioncd: parsedPayload.sessioncd || syncSessionCd,
           type: parsedPayload.type || syncType,
-          arrstdsts: parsedPayload.arrstdsts || syncArrstdsts,
+          arrstdsts: "'1'",
           tenant: tenantSlug,
         }),
       });
@@ -1583,25 +1762,41 @@ export default function StudentMasterPage() {
           data: json.data || [],
         });
 
-        // Automatically align main table filters to the synced cohort
-        const targetColg = syncColgCd || '1';
+        // Automatically align main table filters to the synced cohort (course-scoped)
+        const targetColg = String(parsedPayload.colgcd || syncColgCd || '1').replace(/'/g, '').trim();
+        const targetCrs = String(parsedPayload.coursecd || syncCourseCd || 'all').replace(/'/g, '').trim();
+        const rawBat = String(parsedPayload.batchcd || syncBatchCd || '').replace(/'/g, '').trim();
+        const rawBr = String(parsedPayload.branchcd || syncBranchCd || '').replace(/'/g, '').trim();
+        const matchedBat = filterBatches.find(
+          (b) => (!b.course_cd || String(b.course_cd) === targetCrs) && (String(b.batch_cd || b.code || '') === rawBat || String(b.year || '') === rawBat),
+        ) || filterBatches.find((b) => String(b.batch_cd || b.code || '') === rawBat || String(b.year || '') === rawBat);
+        const matchedBr = filterBranches.find(
+          (b) => (!b.course_cd || String(b.course_cd) === targetCrs) && String(b.branch_cd || b.code || '') === rawBr,
+        ) || filterBranches.find((b) => String(b.branch_cd || b.code || '') === rawBr);
+        const targetBat = rawBat ? (matchedBat ? (matchedBat.batch_cd || matchedBat.code || rawBat) : rawBat) : 'all';
+        const targetBr = rawBr ? (matchedBr ? (matchedBr.branch_cd || matchedBr.code || rawBr) : rawBr) : 'all';
+        const targetStatus: 'active' | 'inactive' | 'all' = 'active';
+
         setSelectedCollege(targetColg);
-        setSelectedCourse(syncCourseCd || 'all');
-        setSelectedBatch('all');
-        setSelectedBranch('all');
+        setSelectedCourse(targetCrs || 'all');
+        setSelectedBatch(targetBat);
+        setSelectedBranch(targetBr);
         setSelectedSession('all');
         setSelectedResidency('all');
         setSelectedGroup('all');
         setSelectedProfessionalFilter('all');
+        setSelectedStatus(targetStatus);
         setSearchQuery('');
         setCurrentPage(1);
 
         await fetchStudents({
+          overrideTenant: tenantSlug,
           collegeId: targetColg,
-          courseId: syncCourseCd || 'all',
-          batchId: 'all',
-          branchId: 'all',
+          courseId: targetCrs || 'all',
+          batchId: targetBat,
+          branchId: targetBr,
           sessionId: 'all',
+          status: targetStatus,
           search: '',
         });
       } else if (json.success && json.count === 0) {
@@ -2122,16 +2317,21 @@ export default function StudentMasterPage() {
         }
       }
 
-      // 3. Batch Filter
+      // 3. Batch Filter (course-scoped)
       if (selectedBatch !== 'all') {
-        const batObj = filterBatches.find((b) => b.id === selectedBatch || b.batch_cd === selectedBatch || b.code === selectedBatch || String(b.year) === selectedBatch);
-        const matchBatCode = (batObj?.code || batObj?.batch_cd || selectedBatch || '').toLowerCase();
+        const batObj = filterBatches.find(
+          (b) =>
+            (selectedCourse === 'all' || !b.course_cd || String(b.course_cd) === String(selectedCourse)) &&
+            (b.id === selectedBatch || b.batch_cd === selectedBatch || b.code === selectedBatch || String(b.year) === selectedBatch),
+        ) || filterBatches.find((b) => b.id === selectedBatch || b.batch_cd === selectedBatch || b.code === selectedBatch || String(b.year) === selectedBatch);
+        const matchBatCode = (batObj?.batch_cd || batObj?.code || selectedBatch || '').toLowerCase();
         const matchBatYear = String(batObj?.year || '');
         const stBatch = (st.batch_code || '').toLowerCase();
         const stBatchCd = String((st as any).batch_cd || '').toLowerCase();
         const stBatchId = String(st.batch_id || '').toLowerCase();
+        const isNumericBat = /^\d{1,2}$/.test(matchBatCode);
         const isBatchMatch = (
-          (matchBatCode && (stBatch.includes(matchBatCode) || stBatchCd === matchBatCode || stBatchId === matchBatCode)) ||
+          (matchBatCode && (stBatch === matchBatCode || stBatchCd === matchBatCode || stBatchId === matchBatCode || (!isNumericBat && stBatch.includes(matchBatCode)))) ||
           (matchBatYear && (stBatch.includes(matchBatYear) || stBatchCd === matchBatYear || stBatchId === matchBatYear)) ||
           st.batch_code === selectedBatch ||
           st.batch_id === selectedBatch ||
@@ -2142,17 +2342,23 @@ export default function StudentMasterPage() {
         }
       }
 
-      // 4. Branch Filter
+      // 4. Branch Filter (course-scoped)
       if (selectedBranch !== 'all') {
-        const brObj = filterBranches.find((b) => b.id === selectedBranch || b.branch_cd === selectedBranch || b.code === selectedBranch);
-        const matchBrCode = (brObj?.code || brObj?.branch_cd || selectedBranch || '').toLowerCase();
+        const brObj = filterBranches.find(
+          (b) =>
+            (selectedCourse === 'all' || !b.course_cd || String(b.course_cd) === String(selectedCourse)) &&
+            (b.id === selectedBranch || b.branch_cd === selectedBranch || b.code === selectedBranch),
+        ) || filterBranches.find((b) => b.id === selectedBranch || b.branch_cd === selectedBranch || b.code === selectedBranch);
+        const matchBrCode = (brObj?.branch_cd || brObj?.code || selectedBranch || '').toLowerCase();
         const matchBrName = (brObj?.name || '').toLowerCase();
         const stBranch = (st.branch_code || '').toLowerCase();
         const stBranchName = String((st as any).branch_name || '').toLowerCase();
         const stBranchId = String(st.branch_id || '').toLowerCase();
+        const isValidStBranch = Boolean(stBranch && stBranch !== '-');
+        const isNumericBr = /^\d+$/.test(matchBrCode);
         const isBranchMatch = (
-          (matchBrCode && (stBranch.includes(matchBrCode) || matchBrCode.includes(stBranch) || stBranchId === matchBrCode)) ||
-          (matchBrName && (matchBrName.includes(stBranch) || matchBrName.includes(stBranchName) || stBranchName.includes(matchBrCode))) ||
+          (matchBrCode && (stBranchId === matchBrCode || (isValidStBranch && (stBranch === matchBrCode || (!isNumericBr && (stBranch.includes(matchBrCode) || matchBrCode.includes(stBranch))))))) ||
+          (matchBrName && isValidStBranch && (matchBrName.includes(stBranch) || matchBrName.includes(stBranchName) || (!isNumericBr && stBranchName.includes(matchBrCode)))) ||
           st.branch_code === selectedBranch ||
           stBranchId === selectedBranch
         );
@@ -2195,6 +2401,14 @@ export default function StudentMasterPage() {
         return false;
       }
 
+      // 10. Status Filter
+      if (selectedStatus === 'active' && st.is_active === false) {
+        return false;
+      }
+      if (selectedStatus === 'inactive' && st.is_active !== false) {
+        return false;
+      }
+
       return true;
     });
   }, [
@@ -2208,6 +2422,7 @@ export default function StudentMasterPage() {
     selectedGroup,
     selectedProfessionalFilter,
     linkedOnly,
+    selectedStatus,
     filterCourses,
     filterBatches,
     filterBranches,
@@ -2228,9 +2443,8 @@ export default function StudentMasterPage() {
         {/* Alert Toast Notification */}
         {toast && (
           <div className="w-full max-w-full px-3 sm:px-6 lg:px-8 mt-4">
-            <div className={`p-4 rounded-2xl text-xs font-bold flex items-center justify-between border shadow-sm ${
-              toast.type === 'success' ? 'bg-[#E6F9F3] text-[#00C48C] border-[#00C48C]/30' : 'bg-[#FEECEB] text-[#F04438] border-[#F04438]/30'
-            }`}>
+            <div className={`p-4 rounded-2xl text-xs font-bold flex items-center justify-between border shadow-sm ${toast.type === 'success' ? 'bg-[#E6F9F3] text-[#00C48C] border-[#00C48C]/30' : 'bg-[#FEECEB] text-[#F04438] border-[#F04438]/30'
+              }`}>
               <span>{toast.type === 'success' ? '✅' : '⚠️'} {toast.message}</span>
               <button onClick={() => setToast(null)} className="text-[#7B8794] hover:text-[#1B1E28] font-black">✕</button>
             </div>
@@ -2337,8 +2551,8 @@ export default function StudentMasterPage() {
                   </option>
                   {displayedFilterBatches.map((b) => {
                     const val = b.batch_cd || b.code || String(b.year);
-                    const batchLabel = b.code && b.code !== String(b.year) && !b.code.startsWith('B20') 
-                      ? `${b.code} (${b.year})` 
+                    const batchLabel = b.code && b.code !== String(b.year) && !b.code.startsWith('B20')
+                      ? `${b.code} (${b.year})`
                       : `${b.year} Batch`;
                     return (
                       <option key={`${b.id}_${val}`} value={val}>[#{val}] {batchLabel}</option>
@@ -2456,6 +2670,22 @@ export default function StudentMasterPage() {
                   <span>Linked Phase Only</span>
                 </button>
 
+                <select
+                  value={selectedStatus}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as 'active' | 'inactive' | 'all';
+                    setSelectedStatus(nextStatus);
+                    setCurrentPage(1);
+                    fetchStudents({ status: nextStatus });
+                  }}
+                  title="Filter Student Status"
+                  className="h-7.5 px-2.5 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[10.5px] cursor-pointer shrink-0"
+                >
+                  <option value="active">Status: Active Only</option>
+                  <option value="inactive">Status: Inactive / Cancelled</option>
+                  <option value="all">Status: All</option>
+                </select>
+
                 <div className="h-7.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg flex items-center border border-slate-200 dark:border-slate-700 gap-0.5 shrink-0">
                   <button
                     type="button"
@@ -2501,6 +2731,7 @@ export default function StudentMasterPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    setSelectedStudentIds([]);
                     setSearchQuery('');
                     setSelectedCollege('all');
                     setSelectedCourse('all');
@@ -2510,6 +2741,7 @@ export default function StudentMasterPage() {
                     setSelectedResidency('all');
                     setSelectedGroup('all');
                     setSelectedProfessionalFilter('all');
+                    setSelectedStatus('active');
                     setLinkedOnly(false);
                     setFilterCourses([]);
                     setFilterBatches([]);
@@ -2525,6 +2757,7 @@ export default function StudentMasterPage() {
                       groupId: 'all',
                       professionalPhase: 'all',
                       linkedOnly: false,
+                      status: 'active',
                       search: '',
                     });
                   }}
@@ -2776,16 +3009,101 @@ export default function StudentMasterPage() {
             </div>
           )}
 
+          {/* Admin Roster Selection & Bulk Delete Bar */}
+          {isAdminRole && viewMode === 'roster' && filteredStudents.length > 0 && (
+            <div className="mb-4 rounded-[22px] border border-[#E7EAF3] dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5 shadow-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#5B4BFF]/10 text-[#5B4BFF] dark:text-[#7867FF] text-[10px] font-black uppercase tracking-wider">
+                  🛡️ Admin Maintenance
+                </span>
+                <span className="text-xs font-bold text-[#1B1E28] dark:text-white">
+                  {filteredStudents.length} student{filteredStudents.length === 1 ? '' : 's'} matching current database filter
+                </span>
+                {selectedStudentIds.length > 0 && (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#F36C21]/10 text-[#F36C21] text-[11px] font-extrabold">
+                    {selectedStudentIds.length} selected
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allPageIds = paginatedStudents.map((s) => s.id);
+                    const allPageSelected = allPageIds.length > 0 && allPageIds.every((id) => selectedStudentIds.includes(id));
+                    if (allPageSelected) {
+                      setSelectedStudentIds((prev) => prev.filter((id) => !allPageIds.includes(id)));
+                    } else {
+                      setSelectedStudentIds((prev) => Array.from(new Set([...prev, ...allPageIds])));
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl border border-[#E7EAF3] dark:border-slate-700 bg-[#F6F8FC] dark:bg-slate-800 hover:border-[#5B4BFF] text-[#4E5969] dark:text-slate-200 text-[11px] font-bold transition-all cursor-pointer"
+                >
+                  {paginatedStudents.length > 0 && paginatedStudents.every((s) => selectedStudentIds.includes(s.id))
+                    ? `Deselect Page (${paginatedStudents.length})`
+                    : `Select Page (${paginatedStudents.length})`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedStudentIds.length === filteredStudents.length && filteredStudents.length > 0) {
+                      setSelectedStudentIds([]);
+                    } else {
+                      setSelectedStudentIds(filteredStudents.map((s) => s.id));
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition-all cursor-pointer ${
+                    selectedStudentIds.length === filteredStudents.length && filteredStudents.length > 0
+                      ? 'bg-[#5B4BFF] text-white border-[#5B4BFF] shadow-xs'
+                      : 'bg-white dark:bg-slate-800 text-[#5B4BFF] dark:text-[#7867FF] border-[#5B4BFF]/40 hover:bg-[#5B4BFF]/5'
+                  }`}
+                >
+                  {selectedStudentIds.length === filteredStudents.length && filteredStudents.length > 0
+                    ? `☑ Deselect All (${filteredStudents.length})`
+                    : `☐ Select All from Database (${filteredStudents.length})`}
+                </button>
+
+                {selectedStudentIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedStudentIds([])}
+                      className="px-2.5 py-1.5 rounded-xl border border-[#E7EAF3] dark:border-slate-700 text-[#4E5969] dark:text-slate-300 hover:text-[#1B1E28] dark:hover:text-white text-[11px] font-bold transition-all cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsDeleteConfirmOpen(true)}
+                      disabled={isBulkDeleting}
+                      className="px-4 py-1.5 rounded-xl bg-[#F04438] hover:bg-red-700 text-white text-[11px] font-black shadow-md shadow-red-500/20 flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      <span>🗑️</span>
+                      <span>Delete Selected ({selectedStudentIds.length})</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Directory DataTable */}
           <div id="student-cohort-table-section" className="premium-table-wrapper">
             <div className="overflow-x-auto">
               <table className="premium-table">
                 <thead>
                   <tr>
-                    {viewMode === 'linker' && (
+                    {(viewMode === 'linker' || isAdminRole) && (
                       <th className="pl-5 w-12 text-center">
                         <input
                           type="checkbox"
+                          title={
+                            filteredStudents.length > 0 && selectedStudentIds.length === filteredStudents.length
+                              ? 'Deselect all students'
+                              : `Select all ${filteredStudents.length} filtered students from database`
+                          }
                           checked={filteredStudents.length > 0 && selectedStudentIds.length === filteredStudents.length}
                           onChange={(e) => {
                             if (e.target.checked) setSelectedStudentIds(filteredStudents.map(s => s.id));
@@ -2811,10 +3129,10 @@ export default function StudentMasterPage() {
                 </thead>
                 <tbody className="divide-y divide-[var(--color-border)] text-xs font-medium">
                   {loading ? (
-                    <TableSkeleton isLinker={viewMode === 'linker'} rowCount={8} />
+                    <TableSkeleton isLinker={viewMode === 'linker' || isAdminRole} rowCount={8} />
                   ) : filteredStudents.length === 0 ? (
                     <tr>
-                      <td colSpan={viewMode === 'linker' ? 13 : 12} className="p-12 text-center text-slate-500 font-medium">
+                      <td colSpan={(viewMode === 'linker' || isAdminRole) ? 13 : 12} className="p-12 text-center text-slate-500 font-medium">
                         <div className="max-w-md mx-auto space-y-3">
                           <span className="text-3xl">👥</span>
                           <h4 className="text-sm font-black text-slate-900 dark:text-white">No Registered Students Found</h4>
@@ -2852,7 +3170,7 @@ export default function StudentMasterPage() {
                   ) : (
                     paginatedStudents.map((student, sIdx) => (
                       <tr key={student.id} className="transition-colors">
-                        {viewMode === 'linker' && (
+                        {(viewMode === 'linker' || isAdminRole) && (
                           <td className="pl-5 text-center">
                             <input
                               type="checkbox"
@@ -2934,14 +3252,14 @@ export default function StudentMasterPage() {
                             ? 'bg-[var(--color-success-tint)] text-[var(--color-success)] border border-[var(--color-success)]/10'
                             : 'bg-[var(--color-danger-tint)] text-[var(--color-danger)] border border-[var(--color-danger)]/10'
                             }`}>
-                            {student.is_active ? 'ACTIVE' : 'INACTIVE'}
+                            {student.admission_status || (student.is_active ? 'ACTIVE' : 'INACTIVE')}
                           </span>
                         </td>
                         <td className="pr-5 text-right whitespace-nowrap">
                           <ActionButtons
                             onView={() => handleViewStudent(student.id)}
                             onEdit={() => handleEdit(student.id)}
-                            onDelete={() => handleDelete(student.id)}
+                            onDelete={isAdminRole ? () => handleDelete(student.id) : undefined}
                           />
                         </td>
                       </tr>
@@ -2992,11 +3310,10 @@ export default function StudentMasterPage() {
                             key={item}
                             type="button"
                             onClick={() => setCurrentPage(item)}
-                            className={`min-w-[28px] h-7 px-2 rounded-lg flex items-center justify-center text-xs transition-all cursor-pointer ${
-                              currentPage === item
-                                ? 'bg-[#5B4BFF] text-white font-black shadow-sm shadow-[#5B4BFF]/30'
-                                : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold'
-                            }`}
+                            className={`min-w-[28px] h-7 px-2 rounded-lg flex items-center justify-center text-xs transition-all cursor-pointer ${currentPage === item
+                              ? 'bg-[#5B4BFF] text-white font-black shadow-sm shadow-[#5B4BFF]/30'
+                              : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold'
+                              }`}
                           >
                             {item}
                           </button>
@@ -4445,6 +4762,19 @@ export default function StudentMasterPage() {
                       ))}
                     </select>
                   </div>
+
+                  {/* 6. Student Status (arrstdsts) - Fixed to '1' Active Only */}
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black uppercase text-slate-700 dark:text-slate-300 tracking-wider">
+                      6. Student Status (arrstdsts)
+                    </label>
+                    <div className="w-full h-10 px-3 text-xs font-bold rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 flex items-center justify-between shadow-xs">
+                      <span>Active Only (Code &apos;1&apos;)</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-[9px] font-black uppercase tracking-wider">
+                        Fixed
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -4472,11 +4802,10 @@ export default function StudentMasterPage() {
                         setCustomPayloadText(JSON.stringify(buildCurrentPayload(), null, 2));
                       }
                     }}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold flex items-center gap-1.5 transition-all cursor-pointer ${
-                      isEditingEndpoint
-                        ? 'bg-[#F36C21] text-white shadow-xs'
-                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-[#F36C21] hover:text-[#F36C21]'
-                    }`}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold flex items-center gap-1.5 transition-all cursor-pointer ${isEditingEndpoint
+                      ? 'bg-[#F36C21] text-white shadow-xs'
+                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-[#F36C21] hover:text-[#F36C21]'
+                      }`}
                     title="Edit URL & Payload directly"
                   >
                     <span>✏️</span>
@@ -4558,16 +4887,14 @@ export default function StudentMasterPage() {
               {/* Sync Result Summary Banner if completed */}
               {syncResult && (
                 <div
-                  className={`p-4.5 rounded-2xl border ${
-                    syncResult.success ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-rose-500/10 border-rose-500/30'
-                  } space-y-2 animate-fade-in`}
+                  className={`p-4.5 rounded-2xl border ${syncResult.success ? 'bg-emerald-500/10 border-emerald-500/30' : 'bg-rose-500/10 border-rose-500/30'
+                    } space-y-2 animate-fade-in`}
                 >
                   <div className="flex items-center gap-2">
                     <span className="text-lg">{syncResult.success ? '🎉' : '❌'}</span>
                     <h4
-                      className={`text-xs font-black ${
-                        syncResult.success ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-                      }`}
+                      className={`text-xs font-black ${syncResult.success ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                        }`}
                     >
                       {syncResult.message}
                     </h4>
@@ -4669,7 +4996,7 @@ export default function StudentMasterPage() {
       {isExcelImportModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
           <div className="bg-white dark:bg-[#1E293B] border border-[#E7EAF3] dark:border-slate-700/80 rounded-[24px] shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-scale-up">
-            
+
             {/* Header */}
             <div className="p-6 border-b border-[#E7EAF3] dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-emerald-600/10 via-teal-500/5 to-transparent">
               <div className="flex items-center gap-3">
@@ -4956,11 +5283,10 @@ export default function StudentMasterPage() {
               {/* 4. Import Results Banner */}
               {importResult && (
                 <div
-                  className={`p-4 rounded-2xl border ${
-                    importResult.success
-                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
-                      : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
-                  } space-y-2 animate-fade-in`}
+                  className={`p-4 rounded-2xl border ${importResult.success
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
+                    } space-y-2 animate-fade-in`}
                 >
                   <div className="flex items-center gap-2">
                     <span className="text-lg">{importResult.success ? '🎉' : '⚠️'}</span>
@@ -5025,6 +5351,95 @@ export default function StudentMasterPage() {
               </div>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Admin Bulk Student Delete Confirmation Modal */}
+      {isDeleteConfirmOpen && isAdminRole && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 rounded-[22px] max-w-lg w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#F04438]/10 text-[#F04438] flex items-center justify-center text-xl shrink-0">
+                  🗑️
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-[#1B1E28] dark:text-white">
+                    Confirm Bulk Student Deletion
+                  </h3>
+                  <p className="text-xs font-semibold text-[#4E5969] dark:text-slate-400">
+                    Admin Database Cleanup & SRMS Re-Sync Preparation
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isBulkDeleting && setIsDeleteConfirmOpen(false)}
+                disabled={isBulkDeleting}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#F6F8FC] dark:bg-slate-800/70 border border-[#E7EAF3] dark:border-slate-700 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#4E5969] dark:text-slate-400">Records Selected for Deletion:</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#F04438] text-white font-black">
+                  {selectedStudentIds.length} Student{selectedStudentIds.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="text-[11px] text-[#4E5969] dark:text-slate-300 font-medium leading-relaxed">
+                Active Filter Scope:{' '}
+                <strong className="text-[#1B1E28] dark:text-white">
+                  {selectedCollege !== 'all'
+                    ? colleges.find((c) => c.code === selectedCollege || c.id === selectedCollege || c.slug === selectedCollege)?.name || selectedCollege
+                    : 'All Colleges'}
+                  {selectedCourse !== 'all'
+                    ? ` • ${filterCourses.find((c) => c.course_cd === selectedCourse || c.code === selectedCourse || c.id === selectedCourse)?.name || selectedCourse}`
+                    : ''}
+                  {selectedBranch !== 'all'
+                    ? ` • ${displayedFilterBranches.find((b) => b.branch_cd === selectedBranch || b.code === selectedBranch || b.id === selectedBranch)?.name || selectedBranch}`
+                    : ''}
+                  {selectedBatch !== 'all'
+                    ? ` • Batch ${displayedFilterBatches.find((b) => b.batch_cd === selectedBatch || b.code === selectedBatch || String(b.year) === selectedBatch)?.year || selectedBatch}`
+                    : ''}
+                </strong>
+              </div>
+              <p className="text-[11px] text-[#F04438] font-semibold pt-1">
+                This permanently removes the selected wrong-fed student profiles and linked enrollment records from PostgreSQL so you can re-fetch fresh data college-, course-, branch-, and batch-wise via Sync SRMS.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsDeleteConfirmOpen(false)}
+                disabled={isBulkDeleting}
+                className="px-4 py-2 rounded-xl text-xs font-bold border border-[#E7EAF3] dark:border-slate-700 text-[#4E5969] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleExecuteBulkDelete}
+                disabled={isBulkDeleting}
+                className="px-5 py-2.5 rounded-xl bg-[#F04438] hover:bg-red-700 text-white text-xs font-black shadow-lg shadow-red-500/20 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {isBulkDeleting ? (
+                  <>
+                    <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin inline-block" />
+                    <span>Deleting {selectedStudentIds.length} Records...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>🗑️</span>
+                    <span>Delete {selectedStudentIds.length} Student{selectedStudentIds.length === 1 ? '' : 's'}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

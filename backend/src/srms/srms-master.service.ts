@@ -460,6 +460,7 @@ export class SrmsMasterService {
     user: JwtPayload | undefined,
     colgcd?: string,
     requestedTenant?: string,
+    includeInactive = false,
   ) {
     const cd = String(colgcd || '1').trim();
     const targetSlug = this.resolveScopedSlug(verifiedSlug, user, cd, requestedTenant);
@@ -469,18 +470,28 @@ export class SrmsMasterService {
     try {
       const dbCourses = await this.tenantSchemaService.queryInTenant<any>(
         targetSlug,
-        `SELECT DISTINCT
-           COALESCE(c.course_cd, c.code, c.id::text)::text AS course_cd,
-           COALESCE(c.code, c.course_cd, c.id::text)::text AS code,
-           c.name AS course_name,
-           c.is_active,
-           (CASE WHEN COALESCE(c.course_cd, c.code) ~ '^[0-9]+$' THEN COALESCE(c.course_cd, c.code)::int ELSE 999 END) AS sort_order
-         FROM "${schema}".courses c
-         ORDER BY sort_order ASC, c.name ASC`,
+        `SELECT course_cd, code, course_name, is_active, sort_order
+         FROM (
+           SELECT DISTINCT ON (COALESCE(NULLIF(TRIM(c.course_cd), ''), NULLIF(TRIM(c.code), ''), c.id::text))
+             COALESCE(NULLIF(TRIM(c.course_cd), ''), NULLIF(TRIM(c.code), ''), c.id::text)::text AS course_cd,
+             COALESCE(NULLIF(TRIM(c.code), ''), NULLIF(TRIM(c.course_cd), ''), c.id::text)::text AS code,
+             c.name AS course_name,
+             COALESCE(c.is_active, true) AS is_active,
+             (CASE WHEN COALESCE(c.course_cd, c.code) ~ '^[0-9]+$' THEN COALESCE(c.course_cd, c.code)::int ELSE 9999 END) AS sort_order
+           FROM "${schema}".courses c
+           WHERE ($1::boolean = true OR COALESCE(c.is_active, true) = true)
+           ORDER BY
+             COALESCE(NULLIF(TRIM(c.course_cd), ''), NULLIF(TRIM(c.code), ''), c.id::text),
+             COALESCE(c.is_active, true) DESC,
+             c.created_at ASC,
+             c.name ASC
+         ) deduped
+         ORDER BY sort_order ASC, course_name ASC`,
+        [includeInactive],
       );
       if (Array.isArray(dbCourses) && dbCourses.length > 0) {
         return dbCourses.map((c) => {
-          const code = String(c.course_cd || c.code || '1');
+          const code = String(c.course_cd || c.code || '1').trim();
           const validName = c.course_name || COURSE_NAME_MAP[code] || `Course ${code}`;
           return {
             colg_cd: cd,
@@ -500,30 +511,46 @@ export class SrmsMasterService {
       try {
         const data = await srmsPost('erpadmin/GetCourse', { colgcd: cd, colg_cd: cd });
         if (Array.isArray(data) && data.length > 0) {
-          return data.map((c: any) => {
-            const code = String(c.course_cd || c.crs_cd || c.code || c.id || '1');
+          const seenCodes = new Set<string>();
+          const result: any[] = [];
+          for (const c of data) {
+            const rawFlag = String(c.active_flg ?? '1').trim();
+            const rawSts = String(c.ACTIVESTS || '').toUpperCase();
+            const rowActive = rawFlag !== '0' && !rawSts.includes('IN ACTIVE') && !rawSts.includes('INACTIVE');
+            if (!includeInactive && !rowActive) continue;
+            const code = String(c.course_cd || c.crs_cd || c.code || c.id || '1').trim();
+            if (seenCodes.has(code)) continue;
+            seenCodes.add(code);
             const rawName = (c.course_name || c.crs_name || c.name || c.crsdesc || c.coursename || '').trim();
             const validName =
               rawName && !/^course\s*\d+$/i.test(rawName) && rawName !== '-' && rawName !== 'null'
                 ? rawName
                 : COURSE_NAME_MAP[code] || `Course ${code}`;
-            return { ...c, colg_cd: c.colg_cd || cd, course_cd: code, code, course_name: validName, name: validName };
-          });
+            result.push({
+              ...c,
+              colg_cd: c.colg_cd || cd,
+              course_cd: code,
+              code,
+              course_name: validName,
+              name: validName,
+              is_active: rowActive,
+            });
+          }
+          if (result.length > 0) return result;
         }
       } catch (err: any) {
         this.logger.warn(`SRMS GetCourse failed: ${err?.message}`);
       }
 
       return [
-        { colg_cd: cd, course_cd: '1', code: '1', course_name: 'B.Tech (Bachelor of Technology)', name: 'B.Tech (Bachelor of Technology)' },
-        { colg_cd: cd, course_cd: '2', code: '2', course_name: 'B.Pharm (Bachelor of Pharmacy)', name: 'B.Pharm (Bachelor of Pharmacy)' },
-        { colg_cd: cd, course_cd: '3', code: '3', course_name: 'MCA (Master of Computer Applications)', name: 'MCA (Master of Computer Applications)' },
-        { colg_cd: cd, course_cd: '4', code: '4', course_name: 'MBA (Master of Business Administration)', name: 'MBA (Master of Business Administration)' },
-        { colg_cd: cd, course_cd: '5', code: '5', course_name: 'M.Tech (Master of Technology)', name: 'M.Tech (Master of Technology)' },
-        { colg_cd: cd, course_cd: '6', code: '6', course_name: 'M.Pharm (Master of Pharmacy)', name: 'M.Pharm (Master of Pharmacy)' },
-        { colg_cd: cd, course_cd: '7', code: '7', course_name: 'B.Tech (Lateral Entry)', name: 'B.Tech (Lateral Entry)' },
-        { colg_cd: cd, course_cd: '12', code: '12', course_name: 'BBA (Bachelor of Business Administration)', name: 'BBA (Bachelor of Business Administration)' },
-        { colg_cd: cd, course_cd: '13', code: '13', course_name: 'BCA (Bachelor of Computer Applications)', name: 'BCA (Bachelor of Computer Applications)' },
+        { colg_cd: cd, course_cd: '1', code: '1', course_name: 'B.Tech (Bachelor of Technology)', name: 'B.Tech (Bachelor of Technology)', is_active: true },
+        { colg_cd: cd, course_cd: '2', code: '2', course_name: 'B.Pharm (Bachelor of Pharmacy)', name: 'B.Pharm (Bachelor of Pharmacy)', is_active: true },
+        { colg_cd: cd, course_cd: '3', code: '3', course_name: 'MCA (Master of Computer Applications)', name: 'MCA (Master of Computer Applications)', is_active: true },
+        { colg_cd: cd, course_cd: '4', code: '4', course_name: 'MBA (Master of Business Administration)', name: 'MBA (Master of Business Administration)', is_active: true },
+        { colg_cd: cd, course_cd: '5', code: '5', course_name: 'M.Tech (Master of Technology)', name: 'M.Tech (Master of Technology)', is_active: true },
+        { colg_cd: cd, course_cd: '6', code: '6', course_name: 'M.Pharm (Master of Pharmacy)', name: 'M.Pharm (Master of Pharmacy)', is_active: true },
+        { colg_cd: cd, course_cd: '12', code: '12', course_name: 'BBA (Bachelor of Business Administration)', name: 'BBA (Bachelor of Business Administration)', is_active: true },
+        { colg_cd: cd, course_cd: '13', code: '13', course_name: 'BCA (Bachelor of Computer Applications)', name: 'BCA (Bachelor of Computer Applications)', is_active: true },
       ];
     }
 

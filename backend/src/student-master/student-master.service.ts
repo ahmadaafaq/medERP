@@ -56,6 +56,7 @@ export class StudentMasterService {
       professionalPhase?: string;
       groupId?: string;
       linkedOnly?: string;
+      status?: string;
     },
     user?: any,
   ) {
@@ -78,6 +79,13 @@ export class StudentMasterService {
       targetSlugs = colleges.map((c: any) => c.slug).filter(Boolean);
     }
 
+    const statusFilter = String(query.status || 'active').trim().toLowerCase();
+    const buildStatusClause = () => {
+      if (statusFilter === 'inactive') return ` AND COALESCE(s.is_active, true) = false`;
+      if (statusFilter === 'all') return '';
+      return ` AND COALESCE(s.is_active, true) = true`;
+    };
+
     const allResults: any[] = [];
 
     for (const slug of targetSlugs) {
@@ -94,7 +102,8 @@ export class StudentMasterService {
                  COALESCE(sa.batch_code, s.batch_cd) AS batch_code,
                  COALESCE(sa.batch_id::text, s.batch_id::text, s.batch_cd) AS batch_id,
                  s.batch_cd,
-                 sa.residency_type, sa.admission_type, sa.professional_id, sa.professional_phase,
+                 sa.residency_type, sa.admission_type, sa.status AS admission_status,
+                 sa.professional_id, sa.professional_phase,
                  COALESCE(sa.group_id::text, s.group_id::text) AS group_id, sa.group_code, sa.group_name,
                  COALESCE(sa.branch_id::text, s.branch_id::text) AS branch_id,
                  COALESCE(sa.branch_code, s.branch_id::text) AS branch_code,
@@ -102,6 +111,7 @@ export class StudentMasterService {
           FROM students s
           LEFT JOIN student_admissions sa ON sa.student_id::text = s.id::text
           WHERE 1=1
+          ${buildStatusClause()}
         `;
 
         if (query.search) {
@@ -109,41 +119,60 @@ export class StudentMasterService {
           sql += ` AND (s.name ILIKE $${params.length} OR s.rollno ILIKE $${params.length} OR s.registration_no ILIKE $${params.length})`;
         }
         if (query.courseId && query.courseId !== 'all') {
-          params.push(query.courseId);
+          const crsParam = String(query.courseId).trim();
+          params.push(crsParam);
           const p1 = params.length;
-          params.push(`%${query.courseId}%`);
-          const p2 = params.length;
-          sql += ` AND (sa.course_id::text = $${p1}::text OR sa.course_code::text = $${p1}::text OR sa.course_code ILIKE $${p2} OR s.course_cd::text = $${p1}::text)`;
+          if (/^\d+$/.test(crsParam)) {
+            sql += ` AND (sa.course_id::text = $${p1}::text OR sa.course_code::text = $${p1}::text OR s.course_cd::text = $${p1}::text)`;
+          } else {
+            params.push(`%${crsParam}%`);
+            const p2 = params.length;
+            sql += ` AND (sa.course_id::text = $${p1}::text OR sa.course_code::text = $${p1}::text OR sa.course_code ILIKE $${p2} OR s.course_cd::text = $${p1}::text)`;
+          }
         }
         if (query.batchId && query.batchId !== 'all') {
-          const bParam = query.batchId;
+          const bParam = String(query.batchId).trim();
+          const crsFilter = (query.courseId && query.courseId !== 'all') ? String(query.courseId).trim() : '';
           params.push(bParam);
           const p1 = params.length;
-          params.push(`%${bParam}%`);
-          const p2 = params.length;
           const batchMatch = await this.tenantSchemaService.queryInTenant(
             slug,
-            `SELECT batch_cd, year, name FROM batches WHERE batch_cd = $1 OR code = $1 OR year = $1 LIMIT 1`,
-            [bParam],
+            `SELECT batch_cd, year, name FROM batches
+             WHERE (batch_cd::text = $1 OR code::text = $1 OR year::text = $1)
+               AND ($2::text = '' OR course_cd::text = $2 OR course_cd IS NULL)
+             ORDER BY CASE WHEN course_cd::text = $2 THEN 0 ELSE 1 END
+             LIMIT 1`,
+            [bParam, crsFilter],
           ).catch(() => []);
-          const bAlt = batchMatch[0]?.year === bParam ? batchMatch[0]?.batch_cd : batchMatch[0]?.year;
+          const bAlt = String((batchMatch[0]?.year === bParam ? batchMatch[0]?.batch_cd : batchMatch[0]?.year) || '').trim();
+          const allowP1Like = !/^\d{1,2}$/.test(bParam);
+          let batchClause = `sa.batch_id::text = $${p1}::text OR sa.batch_code::text = $${p1}::text OR s.batch_cd::text = $${p1}::text OR s.admission_year::text = $${p1}::text`;
+          if (allowP1Like) {
+            params.push(`%${bParam}%`);
+            batchClause += ` OR sa.batch_code ILIKE $${params.length}`;
+          }
           if (bAlt && bAlt !== bParam) {
             params.push(bAlt);
             const p3 = params.length;
-            params.push(`%${bAlt}%`);
-            const p4 = params.length;
-            sql += ` AND (sa.batch_id::text = $${p1}::text OR sa.batch_code::text = $${p1}::text OR sa.batch_code ILIKE $${p2} OR s.batch_cd::text = $${p1}::text OR s.admission_year::text = $${p1}::text OR sa.batch_id::text = $${p3}::text OR sa.batch_code ILIKE $${p4} OR s.batch_cd::text = $${p3}::text)`;
-          } else {
-            sql += ` AND (sa.batch_id::text = $${p1}::text OR sa.batch_code::text = $${p1}::text OR sa.batch_code ILIKE $${p2} OR s.batch_cd::text = $${p1}::text OR s.admission_year::text = $${p1}::text)`;
+            batchClause += ` OR sa.batch_id::text = $${p3}::text OR sa.batch_code::text = $${p3}::text OR s.batch_cd::text = $${p3}::text OR s.admission_year::text = $${p3}::text`;
+            if (!/^\d{1,2}$/.test(bAlt)) {
+              params.push(`%${bAlt}%`);
+              batchClause += ` OR sa.batch_code ILIKE $${params.length}`;
+            }
           }
+          sql += ` AND (${batchClause})`;
         }
         if (query.branchId && query.branchId !== 'all') {
-          const brParam = query.branchId;
+          const brParam = String(query.branchId).trim();
           params.push(brParam);
           const p1 = params.length;
-          params.push(`%${brParam}%`);
-          const p2 = params.length;
-          sql += ` AND (sa.branch_id::text = $${p1} OR sa.branch_code = $${p1} OR sa.branch_code ILIKE $${p2} OR sa.branch_name ILIKE $${p2} OR s.branch_id::text = $${p1} OR s.department_id::text = $${p1})`;
+          if (/^\d+$/.test(brParam)) {
+            sql += ` AND (sa.branch_id::text = $${p1} OR sa.branch_code = $${p1} OR s.branch_id::text = $${p1} OR s.department_id::text = $${p1})`;
+          } else {
+            params.push(`%${brParam}%`);
+            const p2 = params.length;
+            sql += ` AND (sa.branch_id::text = $${p1} OR sa.branch_code = $${p1} OR sa.branch_code ILIKE $${p2} OR sa.branch_name ILIKE $${p2} OR s.branch_id::text = $${p1} OR s.department_id::text = $${p1})`;
+          }
         }
         if (query.sessionId && query.sessionId !== 'all') {
           params.push(query.sessionId);
@@ -198,12 +227,13 @@ export class StudentMasterService {
                    sa.academic_session,
                    COALESCE(sa.batch_code, s.batch_cd) AS batch_code,
                    COALESCE(sa.batch_id::text, s.batch_id::text) AS batch_id,
-                   sa.residency_type, sa.admission_type, sa.professional_id, sa.professional_phase,
+                   sa.residency_type, sa.admission_type, sa.status AS admission_status, sa.professional_id, sa.professional_phase,
                    COALESCE(sa.group_id::text, s.group_id::text) AS group_id, sa.group_code, sa.group_name,
                    sa.branch_id::text AS branch_id, sa.branch_code
             FROM students s
             LEFT JOIN student_admissions sa ON sa.student_id::text = s.id::text
             WHERE 1=1
+            ${buildStatusClause()}
           `;
           if (query.search) {
             fallbackParams.push(`%${query.search}%`);
@@ -1064,6 +1094,112 @@ export class StudentMasterService {
     }
   }
 
+  /**
+   * Shared transactional cascade cleanup for one or many student IDs within a tenant schema.
+   * Uses SQL SAVEPOINT guards per child table so missing optional tables never abort the transaction.
+   */
+  private async deleteStudentsCascade(
+    runner: any,
+    schema: string,
+    studentIds: string[],
+  ): Promise<{ deletedIds: string[]; deletedCount: number }> {
+    const uniqueIds = Array.from(new Set(studentIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return { deletedIds: [], deletedCount: 0 };
+
+    const studentRows = await runner.query(
+      `SELECT id::text AS id, user_id::text AS user_id FROM students WHERE id::text = ANY($1::text[])`,
+      [uniqueIds],
+    );
+    if (!studentRows.length) return { deletedIds: [], deletedCount: 0 };
+
+    const targetStudentIds: string[] = studentRows.map((r: any) => String(r.id));
+    const targetUserIds: string[] = Array.from(
+      new Set(studentRows.map((r: any) => (r.user_id ? String(r.user_id) : '')).filter(Boolean)),
+    );
+
+    const subChildQueries = [
+      `DELETE FROM logbook_sign_offs WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id::text = ANY($1::text[]))`,
+      `DELETE FROM logbook_comments WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id::text = ANY($1::text[]))`,
+      `DELETE FROM logbook_evaluations WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id::text = ANY($1::text[]))`,
+      `DELETE FROM logbook_attachments WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id::text = ANY($1::text[]))`,
+      `DELETE FROM fee_payments WHERE student_id::text = ANY($1::text[]) OR fee_record_id IN (SELECT id FROM student_fee_records WHERE student_id::text = ANY($1::text[]))`,
+      `DELETE FROM fee_receipts WHERE student_id::text = ANY($1::text[])`,
+      `DELETE FROM student_competency_results WHERE student_id::text = ANY($1::text[])`,
+    ];
+
+    for (const q of subChildQueries) {
+      try {
+        await runner.query(`SAVEPOINT sp_sub`);
+        await runner.query(q, [targetStudentIds]);
+        await runner.query(`RELEASE SAVEPOINT sp_sub`);
+      } catch {
+        try {
+          await runner.query(`ROLLBACK TO SAVEPOINT sp_sub`);
+        } catch {}
+      }
+    }
+
+    // Dynamically clean up ALL child tables referencing students(id) via FK OR having a student_id column in this schema
+    const childTargets = await runner.query(
+      `SELECT DISTINCT table_name, column_name
+       FROM (
+         SELECT tc.table_name, kcu.column_name
+         FROM information_schema.table_constraints AS tc
+         JOIN information_schema.key_column_usage AS kcu
+           ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+         JOIN information_schema.constraint_column_usage AS ccu
+           ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+         WHERE tc.constraint_type = 'FOREIGN KEY'
+           AND ccu.table_name = 'students'
+           AND tc.table_schema = $1
+         UNION
+         SELECT c.table_name, c.column_name
+         FROM information_schema.columns AS c
+         JOIN information_schema.tables AS t
+           ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+         WHERE c.table_schema = $1
+           AND t.table_type = 'BASE TABLE'
+           AND c.table_name <> 'students'
+           AND c.column_name = 'student_id'
+       ) refs`,
+      [schema],
+    );
+
+    for (const fk of childTargets) {
+      const tName = fk.table_name;
+      const cName = fk.column_name;
+      const spName = `sp_${tName.replace(/[^a-z0-9_]/gi, '')}`;
+      try {
+        await runner.query(`SAVEPOINT ${spName}`);
+        await runner.query(`DELETE FROM "${tName}" WHERE "${cName}"::text = ANY($1::text[])`, [targetStudentIds]);
+        await runner.query(`RELEASE SAVEPOINT ${spName}`);
+      } catch {
+        try {
+          await runner.query(`ROLLBACK TO SAVEPOINT ${spName}`);
+        } catch {}
+      }
+    }
+
+    await runner.query(`DELETE FROM students WHERE id::text = ANY($1::text[])`, [targetStudentIds]);
+
+    if (targetUserIds.length > 0) {
+      try {
+        await runner.query(`SAVEPOINT sp_user`);
+        await runner.query(
+          `DELETE FROM users WHERE id::text = ANY($1::text[]) AND UPPER(COALESCE(role, 'STUDENT')) IN ('STUDENT', '')`,
+          [targetUserIds],
+        );
+        await runner.query(`RELEASE SAVEPOINT sp_user`);
+      } catch {
+        try {
+          await runner.query(`ROLLBACK TO SAVEPOINT sp_user`);
+        } catch {}
+      }
+    }
+
+    return { deletedIds: targetStudentIds, deletedCount: targetStudentIds.length };
+  }
+
   async deleteStudent(tenantSlug: string, id: string) {
     let slug = await this.resolveTenantSlug(tenantSlug);
     const colleges = await this.dataSource.query(`SELECT slug FROM public.tenants WHERE is_active = true`).catch(() => []);
@@ -1076,87 +1212,19 @@ export class StudentMasterService {
             slug = col.slug;
             break;
           }
-        } catch (e) { }
+        } catch {}
       }
     }
-    if (!slug) throw new NotFoundException('Tenant not resolved for student delete');
+    if (!slug || slug === 'all') throw new NotFoundException('Tenant not resolved for student delete');
     const schema = `tenant_${slug}`;
     const runner = await this.tenantSchemaService.getTenantRunner(slug);
     await runner.startTransaction();
 
     try {
-      const studentRows = await runner.query(`SELECT user_id FROM students WHERE id = $1`, [id]);
-      if (!studentRows.length) {
+      const res = await this.deleteStudentsCascade(runner, schema, [id]);
+      if (res.deletedCount === 0) {
         throw new NotFoundException(`Student with ID ${id} not found.`);
       }
-      const userId = studentRows[0].user_id;
-
-      // 0. Clean up 2nd-level child tables (tables referencing logbook_entries, fee_records, etc.)
-      const subChildQueries = [
-        `DELETE FROM logbook_sign_offs WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id = $1)`,
-        `DELETE FROM logbook_comments WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id = $1)`,
-        `DELETE FROM logbook_evaluations WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id = $1)`,
-        `DELETE FROM logbook_attachments WHERE entry_id IN (SELECT id FROM logbook_entries WHERE student_id = $1)`,
-        `DELETE FROM fee_payments WHERE student_id = $1 OR fee_record_id IN (SELECT id FROM student_fee_records WHERE student_id = $1)`,
-        `DELETE FROM fee_receipts WHERE student_id = $1`,
-        `DELETE FROM student_competency_results WHERE student_id = $1`,
-      ];
-
-      for (const q of subChildQueries) {
-        try {
-          await runner.query(`SAVEPOINT sp_sub`);
-          await runner.query(q, [id]);
-          await runner.query(`RELEASE SAVEPOINT sp_sub`);
-        } catch (e) {
-          try {
-            await runner.query(`ROLLBACK TO SAVEPOINT sp_sub`);
-          } catch (rErr) { }
-        }
-      }
-
-      // Dynamically clean up ALL child tables referencing students(id) in this schema
-      const fkTables = await runner.query(
-        `SELECT tc.table_name, kcu.column_name 
-         FROM information_schema.table_constraints AS tc 
-         JOIN information_schema.key_column_usage AS kcu 
-           ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema 
-         JOIN information_schema.constraint_column_usage AS ccu 
-           ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema 
-         WHERE tc.constraint_type = 'FOREIGN KEY' 
-           AND ccu.table_name = 'students' 
-           AND tc.table_schema = $1`,
-        [schema],
-      );
-
-      for (const fk of fkTables) {
-        const tName = fk.table_name;
-        const cName = fk.column_name;
-        const spName = `sp_${tName.replace(/[^a-z0-9_]/gi, '')}`;
-        try {
-          await runner.query(`SAVEPOINT ${spName}`);
-          await runner.query(`DELETE FROM "${tName}" WHERE "${cName}" = $1`, [id]);
-          await runner.query(`RELEASE SAVEPOINT ${spName}`);
-        } catch (e) {
-          try {
-            await runner.query(`ROLLBACK TO SAVEPOINT ${spName}`);
-          } catch (rErr) { }
-        }
-      }
-
-      await runner.query(`DELETE FROM students WHERE id = $1`, [id]);
-
-      if (userId) {
-        try {
-          await runner.query(`SAVEPOINT sp_user`);
-          await runner.query(`DELETE FROM users WHERE id = $1`, [userId]);
-          await runner.query(`RELEASE SAVEPOINT sp_user`);
-        } catch (e) {
-          try {
-            await runner.query(`ROLLBACK TO SAVEPOINT sp_user`);
-          } catch (rErr) { }
-        }
-      }
-
       await runner.commitTransaction();
       this.logger.log(`[StudentMaster] Deleted student record ID: ${id} in tenant ${slug}`);
       return { success: true, message: 'Student profile deleted successfully' };
@@ -1167,6 +1235,79 @@ export class StudentMasterService {
     } finally {
       await runner.release();
     }
+  }
+
+  async bulkDeleteStudents(tenantSlug: string, studentIds: string[]) {
+    const uniqueIds = Array.from(new Set((studentIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('At least one student ID is required for bulk deletion');
+    }
+
+    const slug = await this.resolveTenantSlug(tenantSlug);
+    if (!slug) {
+      throw new NotFoundException('Tenant not resolved for bulk student delete');
+    }
+
+    const deletedIds: string[] = [];
+
+    if (slug === 'all') {
+      const colleges = await this.dataSource
+        .query(`SELECT slug FROM public.tenants WHERE is_active = true`)
+        .catch(() => []);
+      let remaining = [...uniqueIds];
+      for (const col of colleges) {
+        if (!col.slug || remaining.length === 0) continue;
+        const tSlug = String(col.slug).trim();
+        const schema = `tenant_${tSlug}`;
+        let runner: any;
+        try {
+          runner = await this.tenantSchemaService.getTenantRunner(tSlug);
+          await runner.startTransaction();
+          const res = await this.deleteStudentsCascade(runner, schema, remaining);
+          await runner.commitTransaction();
+          if (res.deletedCount > 0) {
+            deletedIds.push(...res.deletedIds);
+            const deletedSet = new Set(res.deletedIds);
+            remaining = remaining.filter((id) => !deletedSet.has(id));
+          }
+        } catch (err: any) {
+          if (runner) {
+            await runner.rollbackTransaction().catch(() => {});
+          }
+          this.logger.warn(`[StudentMaster] Bulk delete skipped tenant ${tSlug}: ${err?.message}`);
+        } finally {
+          if (runner) await runner.release().catch(() => {});
+        }
+      }
+    } else {
+      const schema = `tenant_${slug}`;
+      const runner = await this.tenantSchemaService.getTenantRunner(slug);
+      await runner.startTransaction();
+      try {
+        const res = await this.deleteStudentsCascade(runner, schema, uniqueIds);
+        deletedIds.push(...res.deletedIds);
+        await runner.commitTransaction();
+      } catch (err: any) {
+        await runner.rollbackTransaction();
+        this.logger.error(`[StudentMaster] Bulk delete students failed in ${slug}:`, err);
+        throw new BadRequestException(`Bulk delete failed: ${err?.message || err}`);
+      } finally {
+        await runner.release();
+      }
+    }
+
+    this.logger.log(
+      `[StudentMaster] Bulk deleted ${deletedIds.length}/${uniqueIds.length} students in tenant ${slug}`,
+    );
+
+    return {
+      success: true,
+      deletedCount: deletedIds.length,
+      requestedCount: uniqueIds.length,
+      missingCount: uniqueIds.length - deletedIds.length,
+      deletedIds,
+      message: `Deleted ${deletedIds.length} student record${deletedIds.length === 1 ? '' : 's'} cleanly from PostgreSQL`,
+    };
   }
 
   async bulkLinkProfessional(tenantSlug: string, dto: BulkLinkProfessionalDto) {
@@ -1291,12 +1432,23 @@ export class StudentMasterService {
   /**
    * Sync and upsert live student records from SRMS into tenant schema
    */
-  async syncLiveStudents(tenantSlug: string, students: any[]): Promise<{ syncedCount: number }> {
+  async syncLiveStudents(
+    tenantSlug: string,
+    students: any[],
+    cohort?: {
+      courseCd?: string;
+      batchCd?: string;
+      branchCd?: string;
+      reconcileCohort?: boolean;
+    },
+  ): Promise<{ syncedCount: number; deactivatedCount?: number }> {
     const slug = await this.resolveTenantSlug(tenantSlug);
-    if (!students || !students.length) return { syncedCount: 0 };
+    if (!students || !students.length) return { syncedCount: 0, deactivatedCount: 0 };
 
     const schema = `tenant_${slug}`;
     let syncedCount = 0;
+    const syncedStudentIds: string[] = [];
+    const syncedBatchKeys = new Set<string>();
 
     const chunkSize = 15;
     for (let i = 0; i < students.length; i += chunkSize) {
@@ -1310,6 +1462,14 @@ export class StudentMasterService {
             const photoUrl = s.photo_url || null;
             const gender = String(s.gender || 'Male').toUpperCase();
             const mobile = String(s.mobile_number || s.mobile || '').trim();
+            const rawStatus = String(s.status || s.studsts || '').trim().toUpperCase();
+            const isActive =
+              s.is_active !== undefined && s.is_active !== null
+                ? Boolean(s.is_active)
+                : rawStatus
+                  ? rawStatus === 'ACTIVE'
+                  : true;
+            const admissionStatus = rawStatus || (isActive ? 'ACTIVE' : 'INACTIVE');
             if (!regNo && !rollNo && !name) return;
 
             // Safe lookup: check if student exists by registration_no or rollno (ignoring empty strings)
@@ -1330,9 +1490,16 @@ export class StudentMasterService {
             const studentBatchYear = matchYear ? matchYear[0] : (String(s.batch_name || '2025').match(/20\d\d/)?.[0] || '2025');
             const studentBatchCode = `${studentBatchYear} Batch`;
             const studentBatchId = String(s.batch_cd || s.batch_id || studentBatchYear);
+            syncedBatchKeys.add(studentBatchYear);
+            syncedBatchKeys.add(studentBatchId);
+            syncedBatchKeys.add(studentBatchCode);
             const studentBranchId = String(s.branch_id || '1');
             const studentBranchCode = String(s.branch_code || s.branch_id || '1');
             const studentBranchName = String(s.branch_name || (studentBranchCode !== studentBranchId ? `(${studentBranchCode})` : 'Core Branch'));
+
+            const safeGender = gender.slice(0, 20);
+            const safeMobile = mobile ? mobile.slice(0, 30) : null;
+            const safePhone = mobile || null;
 
             let studentId: string;
             if (check.length > 0) {
@@ -1343,27 +1510,35 @@ export class StudentMasterService {
                  SET name = $1, photo_url = COALESCE($2, photo_url), rollno = COALESCE(NULLIF($3, ''), rollno), 
                      registration_no = COALESCE(NULLIF($4, ''), registration_no), 
                      gender = COALESCE($5, gender), mobile_number = COALESCE(NULLIF($6, ''), mobile_number),
-                     course_cd = $7, batch_cd = $8, branch_id = $9, is_active = true, updated_at = NOW() 
-                 WHERE id = $10`,
-                [name, photoUrl, rollNo, regNo, gender, mobile || null, studentCourseCd, studentBatchYear, studentBranchId, studentId],
-              ).catch(() => null);
+                     phone = COALESCE(NULLIF($12, ''), phone),
+                     course_cd = $7, batch_cd = $8, branch_id = $9, is_active = $10, updated_at = NOW() 
+                 WHERE id = $11`,
+                [name, photoUrl, rollNo, regNo, safeGender, safeMobile, studentCourseCd, studentBatchYear, studentBranchId, isActive, studentId, safePhone],
+              ).catch((e) => {
+                this.logger.warn(`Failed update student ${regNo || name} in ${schema}: ${e?.message}`);
+                return null;
+              });
             } else {
               const ins = await this.tenantSchemaService.queryInTenant(
                 slug,
-                `INSERT INTO "${schema}".students (name, registration_no, rollno, photo_url, gender, mobile_number, course_cd, batch_cd, branch_id, is_active) 
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true) RETURNING id`,
-                [name, regNo, rollNo, photoUrl, gender, mobile || null, studentCourseCd, studentBatchYear, studentBranchId],
-              ).catch(() => []);
+                `INSERT INTO "${schema}".students (name, registration_no, rollno, photo_url, gender, mobile_number, phone, course_cd, batch_cd, branch_id, is_active) 
+                 VALUES ($1, $2, $3, $4, $5, $6, $11, $7, $8, $9, $10) RETURNING id`,
+                [name, regNo, rollNo, photoUrl, safeGender, safeMobile, studentCourseCd, studentBatchYear, studentBranchId, isActive, safePhone],
+              ).catch((e) => {
+                this.logger.warn(`Failed insert student ${regNo || name} in ${schema}: ${e?.message}`);
+                return [];
+              });
               studentId = ins[0]?.id;
             }
 
             if (studentId) {
+              syncedStudentIds.push(String(studentId));
               // 1. Admissions Table - Atomic Upsert via ON CONFLICT (student_id)
               await this.tenantSchemaService.queryInTenant(
                 slug,
                 `INSERT INTO "${schema}".student_admissions (
-                  student_id, college_name, course_code, academic_session, batch_code, batch_id, residency_type, admission_type, branch_id, branch_code, branch_name, course_id, college_id, session_id
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                  student_id, college_name, course_code, academic_session, batch_code, batch_id, residency_type, admission_type, branch_id, branch_code, branch_name, course_id, college_id, session_id, status
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                 ON CONFLICT (student_id) DO UPDATE SET
                   college_name = EXCLUDED.college_name,
                   course_code = EXCLUDED.course_code,
@@ -1377,7 +1552,8 @@ export class StudentMasterService {
                   branch_name = EXCLUDED.branch_name,
                   course_id = EXCLUDED.course_id,
                   college_id = EXCLUDED.college_id,
-                  session_id = EXCLUDED.session_id`,
+                  session_id = EXCLUDED.session_id,
+                  status = EXCLUDED.status`,
                 [
                   studentId,
                   s.college_name || 'SRMS CET, BAREILLY',
@@ -1385,7 +1561,7 @@ export class StudentMasterService {
                   s.academic_session || '2025-2026',
                   studentBatchCode,
                   studentBatchId,
-                  s.residency_type || 'Hosteller',
+                  s.residency_type || 'Day Scholar',
                   s.admission_type || 'Regular Admission',
                   studentBranchId,
                   studentBranchCode,
@@ -1393,6 +1569,7 @@ export class StudentMasterService {
                   studentCourseCd,
                   s.college_id || '1',
                   s.session_id || '16',
+                  admissionStatus,
                 ],
               ).catch((e) => {
                 this.logger.error(`Failed upsert student_admissions for ${studentId}: ${e?.message}`);
@@ -1446,7 +1623,77 @@ export class StudentMasterService {
       );
     }
 
-    return { syncedCount };
+    let deactivatedCount = 0;
+    if (cohort?.reconcileCohort && syncedStudentIds.length > 0 && cohort.courseCd && cohort.batchCd && cohort.branchCd) {
+      const cleanCourse = String(cohort.courseCd).replace(/'/g, '').trim();
+      const cleanBatch = String(cohort.batchCd).replace(/'/g, '').trim();
+      const cleanBranch = String(cohort.branchCd).replace(/'/g, '').trim();
+      if (cleanCourse && cleanBatch && cleanBranch) {
+        syncedBatchKeys.add(cleanBatch);
+        const batchMatches = await this.tenantSchemaService.queryInTenant(
+          slug,
+          `SELECT batch_cd, year FROM "${schema}".batches
+           WHERE (batch_cd::text = $1 OR code::text = $1 OR year::text = $1)
+             AND (course_cd::text = $2 OR course_cd IS NULL)`,
+          [cleanBatch, cleanCourse],
+        ).catch(() => []);
+        for (const bm of batchMatches || []) {
+          if (bm?.batch_cd) syncedBatchKeys.add(String(bm.batch_cd).trim());
+          if (bm?.year) {
+            const yr = String(bm.year).trim();
+            syncedBatchKeys.add(yr);
+            syncedBatchKeys.add(`${yr} Batch`);
+          }
+        }
+        const deptRows = await this.tenantSchemaService.queryInTenant(
+          slug,
+          `SELECT id::text AS id FROM "${schema}".departments
+           WHERE (branch_cd::text = $1 OR code::text = $1) AND course_cd::text = $2`,
+          [cleanBranch, cleanCourse],
+        ).catch(() => []);
+        const branchKeys = Array.from(
+          new Set([
+            cleanBranch,
+            ...(deptRows || []).map((d: any) => String(d?.id || '').trim()).filter(Boolean),
+          ]),
+        );
+        const staleRows = await this.tenantSchemaService.queryInTenant(
+          slug,
+          `UPDATE "${schema}".students s
+           SET is_active = false, updated_at = NOW()
+           WHERE (
+               s.course_cd::text = $1
+               OR EXISTS (SELECT 1 FROM "${schema}".student_admissions sa WHERE sa.student_id::text = s.id::text AND sa.course_id::text = $1)
+             )
+             AND (
+               s.batch_cd::text = ANY($2::text[])
+               OR EXISTS (SELECT 1 FROM "${schema}".student_admissions sa WHERE sa.student_id::text = s.id::text AND (sa.batch_id::text = ANY($2::text[]) OR sa.batch_code = ANY($2::text[])))
+             )
+             AND (
+               s.branch_id::text = ANY($3::text[])
+               OR s.department_id::text = ANY($3::text[])
+               OR EXISTS (SELECT 1 FROM "${schema}".student_admissions sa WHERE sa.student_id::text = s.id::text AND (sa.branch_id::text = ANY($3::text[]) OR sa.branch_code = $5))
+             )
+             AND COALESCE(s.is_active, true) = true
+             AND NOT (s.id::text = ANY($4::text[]))
+           RETURNING s.id`,
+          [cleanCourse, Array.from(syncedBatchKeys), branchKeys, syncedStudentIds, cleanBranch],
+        ).catch(() => []);
+        const staleIds = (staleRows || []).map((r: any) => String(r.id)).filter(Boolean);
+        deactivatedCount = staleIds.length;
+        if (staleIds.length > 0) {
+          await this.tenantSchemaService.queryInTenant(
+            slug,
+            `UPDATE "${schema}".student_admissions
+             SET status = CASE WHEN status IS NULL OR UPPER(status) = 'ACTIVE' THEN 'INACTIVE' ELSE status END
+             WHERE student_id::text = ANY($1::text[])`,
+            [staleIds],
+          ).catch(() => { });
+        }
+      }
+    }
+
+    return { syncedCount, deactivatedCount };
   }
 
   async getHustleBoard(tenantSlug: string, query: { filterMode?: string; departmentId?: string; limit?: number } = {}) {

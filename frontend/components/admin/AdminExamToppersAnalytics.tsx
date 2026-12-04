@@ -798,7 +798,7 @@ export default function AdminExamToppersAnalytics({ collegeName }: AdminExamTopp
                         🥇 {c.champion?.student_name || '-'}
                       </p>
                       <p className="text-[11px] font-mono text-[#5B4BFF] truncate">
-                        Roll: {c.champion?.roll_no} • {c.champion?.total_obt}/{c.champion?.total_max}
+                        Reg No: {c.champion?.roll_no} • {c.champion?.total_obt}/{c.champion?.total_max}
                       </p>
                       <p className="text-[10px] text-slate-500">
                         Course Avg: <strong>{c.avgPct}%</strong> • Pass Rate: <strong>{c.passRate}%</strong>
@@ -836,7 +836,7 @@ export default function AdminExamToppersAnalytics({ collegeName }: AdminExamTopp
             <div className="p-5 bg-gradient-to-r from-[#2D2575] to-[#5B4BFF] text-white flex items-center justify-between gap-3">
               <div>
                 <span className="text-[10px] font-mono uppercase text-amber-200 font-bold">
-                  Rank #{activeStudentModal.rank} • {activeStudentModal.course_name} • Roll: {activeStudentModal.roll_no}
+                  Rank #{activeStudentModal.rank} • {activeStudentModal.course_name} • Reg No: {activeStudentModal.roll_no}
                 </span>
                 <h3 className="text-lg font-black">{activeStudentModal.student_name}</h3>
               </div>

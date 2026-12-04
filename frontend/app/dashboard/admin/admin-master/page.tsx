@@ -1039,7 +1039,18 @@ export default function AdminMasterPage() {
       });
       if (res.ok) {
         const json = await res.json();
-        setCourses(json.data || json || []);
+        const rawList = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);
+        const seen = new Set<string>();
+        const cleaned = rawList.filter((c: any) => {
+          if (!c || c.is_active === false) return false;
+          const colKey = String(c.college_slug || c.college_id || c.college_code || '').trim().toLowerCase();
+          const crsKey = String(c.course_cd || c.code || c.id || '').trim().toLowerCase();
+          const key = `${colKey}::${crsKey}`;
+          if (!crsKey || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        setCourses(cleaned);
       }
     } catch (err) {
       console.error('[AdminMaster] Error loading courses:', err);
@@ -1047,19 +1058,28 @@ export default function AdminMasterPage() {
   };
 
   const getCoursesForCollege = (collegeIdOrSlug?: string) => {
-    if (!collegeIdOrSlug) return courses;
+    const activeCourses = courses.filter((c: any) => c && c.is_active !== false);
+    if (!collegeIdOrSlug || collegeIdOrSlug === 'all') return activeCourses;
     const col = colleges.find(c => c.id === collegeIdOrSlug || c.slug === collegeIdOrSlug || c.code === collegeIdOrSlug);
     const targetId = col?.id || collegeIdOrSlug;
     const targetSlug = col?.slug;
     const targetCode = col?.code;
 
-    const filtered = courses.filter((c: any) =>
+    const filtered = activeCourses.filter((c: any) =>
       c.college_id === targetId ||
       (targetCode && c.college_id === targetCode) ||
       (targetSlug && c.college_slug === targetSlug) ||
       (targetCode && c.college_code === targetCode)
     );
-    return filtered.length > 0 ? filtered : courses;
+    const dedupSeen = new Set<string>();
+    const deduped: any[] = [];
+    for (const c of (filtered.length > 0 ? filtered : (col ? [] : activeCourses))) {
+      const codeKey = String(c.course_cd || c.code || c.id || '').trim().toLowerCase();
+      if (!codeKey || dedupSeen.has(codeKey)) continue;
+      dedupSeen.add(codeKey);
+      deduped.push(c);
+    }
+    return deduped;
   };
 
   const fetchProfessionals = async (collegeFilter?: string) => {
@@ -1161,7 +1181,7 @@ export default function AdminMasterPage() {
     try {
       const res = await fetch(`${COLLEGE_API_BASE}/proxy/all-subjects`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify(payload),
       });
       if (res.ok) {
@@ -1181,7 +1201,7 @@ export default function AdminMasterPage() {
     try {
       const res = await fetch('/api/srms/all-subjects', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify(payload),
       });
       if (res.ok) {
@@ -1692,7 +1712,7 @@ export default function AdminMasterPage() {
         };
         const res = await fetch('/api/srms/all-subjects', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
         if (res.ok) {
@@ -1845,7 +1865,7 @@ export default function AdminMasterPage() {
         };
         const res = await fetch('/api/srms/all-subjects', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
         if (res.ok) {
@@ -1998,7 +2018,7 @@ export default function AdminMasterPage() {
         };
         const res = await fetch('/api/srms/all-subjects', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
         if (res.ok) {
@@ -2203,7 +2223,7 @@ export default function AdminMasterPage() {
         };
         const res = await fetch('/api/srms/all-subjects', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
         if (res.ok) {
@@ -2370,7 +2390,7 @@ export default function AdminMasterPage() {
         };
         const res = await fetch(`${API_BASE}/subjects?tenant=${targetSlug}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getAuthHeaders(),
           body: JSON.stringify(payload),
         });
         if (res.ok) successCount++;
@@ -2390,9 +2410,19 @@ export default function AdminMasterPage() {
     setSyncing(true);
     setSyncMessage('⚡ Intelligently syncing subjects and offerings from SRMS ERP (Preserving attendance)...');
     try {
+      const targetCol = selectedCollegeFilter !== 'all'
+        ? colleges.find((c) => c.id === selectedCollegeFilter || c.slug === selectedCollegeFilter || c.code === selectedCollegeFilter)
+        : undefined;
       const colCourses = getCoursesForCollege(selectedCollegeFilter);
       const targetCourseCd = selectedCourseFilter !== 'all' ? selectedCourseFilter : (colCourses[0]?.course_cd || colCourses[0]?.code || '');
-      const availableDepts = departments.filter(d => (d.college_id === selectedCollegeFilter || d.college_slug === selectedCollegeFilter || String(d.colg_cd) === String(selectedCollegeFilter)) && (d.course_cd === targetCourseCd || d.course_code === targetCourseCd));
+      const availableDepts = departments.filter((d) => {
+        const colMatch = selectedCollegeFilter === 'all' ||
+          d.college_id === targetCol?.id ||
+          d.college_slug === targetCol?.slug ||
+          String(d.colg_cd) === String(targetCol?.code || selectedCollegeFilter);
+        const crsMatch = !targetCourseCd || d.course_cd === targetCourseCd || d.course_code === targetCourseCd;
+        return colMatch && crsMatch;
+      });
       const targetBranchCd = selectedBranchFilter !== 'all' ? selectedBranchFilter : (availableDepts[0]?.branch_cd || availableDepts[0]?.code || '');
       const targetBatchCd = selectedBatchFilter !== 'all' ? selectedBatchFilter : '';
       const targetSemCd = selectedSemesterFilter !== 'all' ? selectedSemesterFilter : '';
@@ -2400,6 +2430,8 @@ export default function AdminMasterPage() {
       const queryParams = new URLSearchParams();
       const slug = getActiveTenantSlug();
       if (slug && slug !== 'all') queryParams.append('tenant', slug);
+      const targetColgCd = targetCol?.code || (/^\d+$/.test(String(selectedCollegeFilter || '')) ? String(selectedCollegeFilter) : '');
+      if (targetColgCd && isCurrentTenantSrms()) queryParams.append('colgcd', targetColgCd);
       if (targetCourseCd) queryParams.append('coursecd', targetCourseCd);
       if (targetBranchCd) queryParams.append('branchcd', targetBranchCd);
       if (targetBatchCd) queryParams.append('batchcd', targetBatchCd);
@@ -2407,21 +2439,36 @@ export default function AdminMasterPage() {
 
       const res = await fetch(`${API_BASE}/subject-offerings/sync-external?${queryParams.toString()}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
       });
 
       if (res.ok) {
         const json = await res.json();
-        const list = json.data || [];
+        const list = Array.isArray(json.data) ? json.data : [];
+        const syncedCount = typeof json.syncedCount === 'number' ? json.syncedCount : list.length;
         setOfferings(list);
         await Promise.all([
           fetchCategoryData('subjects', selectedCollegeFilter),
           fetchCategoryData('subject-offerings', selectedCollegeFilter),
         ]);
-        setSyncMessage(`⚡ Successfully synced ${list.length} Subject Offerings & linked existing attendance records ✅`);
-        setTimeout(() => setSyncMessage(''), 6000);
+        if (syncedCount === 0) {
+          setSyncMessage('⚠️ External SRMS returned 0 subjects for the selected College / Course / Branch / Batch / Semester filter.');
+        } else {
+          setSyncMessage(`⚡ Successfully synced ${syncedCount} Subjects (${list.length} Offerings) & linked existing attendance records ✅`);
+          setTimeout(() => setSyncMessage(''), 6000);
+        }
       } else {
-        setSyncMessage('⚠️ Could not sync from external SRMS API. Please verify server connection.');
+        let errDetail = '';
+        try {
+          const errText = await res.text();
+          try {
+            const errJson = JSON.parse(errText);
+            errDetail = errJson?.message || errText;
+          } catch {
+            errDetail = errText;
+          }
+        } catch {}
+        setSyncMessage(`⚠️ Could not sync from external SRMS API (HTTP ${res.status}${errDetail ? `: ${String(errDetail).slice(0, 140)}` : ''}). Please verify session & server connection.`);
       }
     } catch (err: any) {
       console.error('Sync error:', err);
@@ -3887,10 +3934,20 @@ export default function AdminMasterPage() {
   };
 
   const availableFilterCourses = useMemo(() => {
-    let baseList = courses;
+    let baseList = courses.filter((c: any) => c && c.is_active !== false);
     if (selectedCollegeFilter !== 'all') {
       const targetCol = colleges.find(c => c.code === selectedCollegeFilter || c.id === selectedCollegeFilter || c.slug === selectedCollegeFilter);
       baseList = getCoursesForCollege(targetCol?.id || targetCol?.slug);
+    } else {
+      const seenAll = new Set<string>();
+      baseList = baseList.filter((c: any) => {
+        const cCd = String(c.course_cd || c.code || c.id || '').trim().toLowerCase();
+        const cName = String(c.course_name || c.name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+        const key = `${cCd}::${cName}`;
+        if (!cCd || seenAll.has(key)) return false;
+        seenAll.add(key);
+        return true;
+      });
     }
 
     if (isFaculty && facultyLinkedItems.length > 0) {
@@ -4348,9 +4405,15 @@ export default function AdminMasterPage() {
           )}
 
           {syncMessage && (
-            <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-between animate-fadeIn">
+            <div className={`p-3 rounded-xl text-xs font-bold flex items-center justify-between animate-fadeIn border ${
+              syncMessage.startsWith('❌')
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                : syncMessage.startsWith('⚠️')
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            }`}>
               <span>{syncMessage}</span>
-              <button onClick={() => setSyncMessage('')} className="text-emerald-600 font-bold hover:underline">✕</button>
+              <button onClick={() => setSyncMessage('')} className="font-bold hover:underline ml-3 shrink-0">✕</button>
             </div>
           )}
 

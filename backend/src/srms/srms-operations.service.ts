@@ -532,6 +532,19 @@ export class SrmsOperationsService {
     };
   }
 
+  private normalizeArrstdsts(val: any, allowOverride = false): string {
+    if (!allowOverride) {
+      return "'1'";
+    }
+    const raw = String(val ?? '').trim();
+    if (!raw) return "'1'";
+    const unquoted = raw.replace(/^'+|'+$/g, '').trim();
+    if (!unquoted) return "'1'";
+    if (unquoted === '0') return '0';
+    if (raw.includes(',') && raw.includes("'")) return raw;
+    return `'${unquoted}'`;
+  }
+
   async syncStudents(
     verifiedSlug: string,
     user: JwtPayload | undefined,
@@ -545,7 +558,8 @@ export class SrmsOperationsService {
     const branch_cd = String(body.branchcd || body.branch_cd || body.customPayload?.branchcd || '1').trim();
     const session_cd = String(body.sessioncd || body.session_cd || body.customPayload?.sessioncd || '16').trim();
     const type = String(body.type ?? body.customPayload?.type ?? '').trim();
-    const arrstdsts = String(body.arrstdsts || body.customPayload?.arrstdsts || '0').trim();
+    const allowStatusOverride = body.allowStatusOverride === true || body.allowStatusOverride === 'true';
+    const arrstdsts = this.normalizeArrstdsts(body.arrstdsts ?? body.customPayload?.arrstdsts, allowStatusOverride);
     const tenant = this.srmsMasterService.resolveScopedSlug(
       verifiedSlug,
       user,
@@ -566,6 +580,7 @@ export class SrmsOperationsService {
       const cleanBr = String(payload.branchcd).replace(/^'+|'+$/g, '').trim();
       payload.branchcd = `'${cleanBr || '1'}'`;
     }
+    payload.arrstdsts = this.normalizeArrstdsts(payload.arrstdsts ?? arrstdsts, allowStatusOverride);
 
     let rawList: any[] = [];
     try {
@@ -611,6 +626,30 @@ export class SrmsOperationsService {
             .join(' ')
         : '';
 
+    const normalizeResidency = (rawVal: any): string => {
+      const clean = String(rawVal || '').trim().toUpperCase();
+      if (!clean) return 'Day Scholar';
+      if (clean.includes('HOSTEL')) return 'Hosteller';
+      if (clean.includes('DAY')) return 'Day Scholar';
+      if (clean.includes('RESIDENT')) return 'Resident';
+      return toTitleCase(clean);
+    };
+
+    const courseFallbackMap: Record<string, string> = {
+      '1': 'B.TECH.',
+      '2': 'B.PHARM.',
+      '3': 'MCA',
+      '4': 'MBA',
+      '5': 'M.TECH.',
+      '6': 'M.PHARM.',
+      '7': 'B.Tech (Lateral Entry)',
+      '8': 'B.Pharma (Lateral Entry)',
+      '9': 'MCA (Lateral Entry)',
+      '11': 'BA.LL.B',
+      '12': 'BBA',
+      '13': 'BCA',
+    };
+
     const mappedStudents = rawList.map((item: any, idx: number) => {
       const regNo = String(item.stud_reg_no || item.reg_no || item.registration_no || item.STUD_REG_NO || '').trim();
       const rollNo = String(item.stud_roll_no || item.roll_no || item.rollno || item.STUD_ROLL_NO || '').trim();
@@ -620,11 +659,35 @@ export class SrmsOperationsService {
       const rawBatch = String(item.batch_name || item.batch_cd || item.BATCH_NAME || item.BATCH_CD || payload.batchcd || batch_cd || '2025').replace(/'/g, '').trim();
       const batchYear = Number(rawBatch) || 2025;
       const rawBatchCd = String(item.batch_cd || item.BATCH_CD || payload.batchcd || batch_cd || '18').replace(/'/g, '').trim();
-      const rawBranchName = (item.branch_name || item.BRANCH_NAME || '').trim();
+      const rawBranchName = String(item.branch_name || item.BRANCH_NAME || '').trim();
+      const cleanBranchName =
+        !rawBranchName || rawBranchName === '-' || rawBranchName.toLowerCase() === 'null' ? '' : rawBranchName;
+      const cleanCourseName =
+        String(item.course_name || item.COURSE_NAME || '').trim() ||
+        courseFallbackMap[studentCourseCd] ||
+        `Course ${studentCourseCd}`;
+      const cleanBranchCode =
+        cleanBranchName.replace(/[\(\)\s]/g, '') ||
+        cleanCourseName.replace(/[\(\)\s.]/g, '') ||
+        studentBranchCd;
       const cleanReg = String(regNo || '').trim();
       const photoUrl = cleanReg
         ? `https://myportal.srms.ac.in/SRMSERP/Registration/StudentDocument/${studentColgCd}/${cleanReg}/${cleanReg}.JPG`
         : null;
+      const rawStatus = String(item.studsts || item.STUDSTS || '').trim().toUpperCase();
+      const activeFlg = item.ACTIVE_FLG ?? item.active_flg;
+      const isActive = rawStatus
+        ? rawStatus === 'ACTIVE'
+        : activeFlg !== undefined && activeFlg !== null
+          ? Number(activeFlg) === 1
+          : true;
+      const addressStr = [item.perm_addr1, item.perm_addr2]
+        .map((v) => String(v || '').trim())
+        .filter((v) => v && v !== '.')
+        .join(', ');
+      const mobileNo = String(
+        item.stud_mobile || item.NewMobno || item.PERM_PHONE || item.MAIL_PHONE || item.mobile || item.mobile_no || item.MOBILE || '',
+      ).trim();
 
       return {
         id: regNo || `srms-${studentColgCd}-${studentCourseCd}-${batchYear}-${idx + 1}`,
@@ -636,31 +699,45 @@ export class SrmsOperationsService {
         mother_name: toTitleCase(String(item.mother_name || item.MOTHER_NAME || '')),
         city: item.CITY || item.city || 'Bareilly',
         state: item.STATE || item.state || 'Uttar Pradesh',
-        address: item.address || item.ADDRESS || '',
+        address: addressStr || String(item.address || item.ADDRESS || '').trim(),
         admission_type: item.ADMITBY || item.admission_type || 'Regular Admission',
-        residency_type: item.residency_type || 'Hosteller',
-        mobile_number: item.mobile || item.mobile_no || item.MOBILE || '',
+        residency_type: normalizeResidency(item.residency_type || item.resi_type || item.RESI_TYPE || item.RESITYPE),
+        mobile_number: mobileNo,
+        email: String(item.MAILID1 || item.NewEmailId || item.emailid || item.MAILID2 || '').trim(),
         photo_url: photoUrl,
         college_id: studentColgCd,
-        college_name: item.colg_name || item.COLG_NAME || 'SRMS CET, BAREILLY',
+        college_name: item.colg_name || item.COLG_NAME || (studentColgCd === '1' ? 'SRMS CET,BAREILLY' : tenant.toUpperCase()),
         course_id: studentCourseCd,
-        course_code: item.course_name || item.COURSE_NAME || (studentCourseCd === '2' ? 'B.Pharm' : studentCourseCd === '13' ? 'BCA' : 'B.Tech'),
+        course_code: cleanCourseName,
         course_cd: studentCourseCd,
         batch_code: `${batchYear} Batch`,
         batch_id: String(batchYear),
         batch_cd: rawBatchCd,
         batch_name: String(batchYear),
         branch_id: studentBranchCd,
-        branch_code: rawBranchName.replace(/[\(\)\s]/g, '') || studentBranchCd,
-        branch_name: rawBranchName || `Branch ${studentBranchCd}`,
+        branch_code: cleanBranchCode,
+        branch_name: cleanBranchName || `${cleanCourseName} Department`,
         session_id: String(payload.sessioncd || session_cd || '16'),
         academic_session: `${batchYear}-${batchYear + 1}`,
-        is_active: true,
+        status: rawStatus || (isActive ? 'ACTIVE' : 'INACTIVE'),
+        is_active: isActive,
         created_at: new Date().toISOString(),
       };
     });
 
-    await this.studentMasterService.syncLiveStudents(tenant, mappedStudents).catch(() => {});
+    const usedFallbackOnly = rawList.length > 0 && rawList[0]?.studsts === undefined;
+    const cleanArrSts = String(payload.arrstdsts || '').replace(/'/g, '').trim();
+    const shouldReconcileCohort = !usedFallbackOnly && (cleanArrSts === '1' || cleanArrSts === '0');
+    await this.studentMasterService
+      .syncLiveStudents(tenant, mappedStudents, {
+        courseCd: String(payload.coursecd || course_cd).replace(/'/g, '').trim(),
+        batchCd: String(payload.batchcd || batch_cd).replace(/'/g, '').trim(),
+        branchCd: String(payload.branchcd || branch_cd).replace(/'/g, '').trim(),
+        reconcileCohort: shouldReconcileCohort,
+      })
+      .catch((err) => {
+        this.logger.warn(`Failed persisting live SRMS students in tenant ${tenant}: ${err?.message}`);
+      });
 
     return {
       success: true,
@@ -811,7 +888,7 @@ export class SrmsOperationsService {
            AND sess.session_date >= $1::date AND sess.session_date <= $2::date
            AND ($3::int IS NULL OR sess.section_cd::int = $3::int)
          GROUP BY s.id, s.name, s.registration_no, s.rollno, sess.section_cd, sub.code, sub.name
-         ORDER BY s.rollno ASC, sub.code ASC`,
+         ORDER BY COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) ASC, sub.code ASC`,
         [startDate, endDate, secFilter],
       )
       .catch(() => []);
@@ -1068,11 +1145,17 @@ export class SrmsOperationsService {
         if (item.stud_reg_no) totMap.set(String(item.stud_reg_no).trim(), item.TotalPresentPercentage || '0.00%');
       });
 
-      const subjectMap = new Map<string, { sub_cd: string; sub_name: string }>();
+      const subjectMap = new Map<string, { sub_cd: string; sub_name: string; sub_addinfo?: string }>();
       attList.forEach((stud: any) => {
         for (const sub of Array.isArray(stud.subjects) ? stud.subjects : []) {
           if (sub.sub_cd && sub.sub_name && !subjectMap.has(String(sub.sub_cd))) {
-            subjectMap.set(String(sub.sub_cd), { sub_cd: String(sub.sub_cd), sub_name: String(sub.sub_name) });
+            const rawAddInfo = String(sub.sub_addinfo ?? '').trim();
+            const distinctAddInfo = rawAddInfo && rawAddInfo.toLowerCase() !== String(sub.sub_cd).toLowerCase() ? rawAddInfo : undefined;
+            subjectMap.set(String(sub.sub_cd), {
+              sub_cd: String(sub.sub_cd),
+              sub_name: String(sub.sub_name),
+              ...(distinctAddInfo ? { sub_addinfo: distinctAddInfo } : {}),
+            });
           }
         }
       });
@@ -1083,6 +1166,7 @@ export class SrmsOperationsService {
           `SELECT sess.id AS session_id, sess.subject_id, sess.session_date,
                   COALESCE(sub.code, sub.sub_addinfo, sess.topic_covered, sess.subject_id::text, 'LEC') AS sub_cd,
                   COALESCE(sess.topic_covered, sub.name, 'Lecture') AS sub_name,
+                  sub.sub_addinfo AS sub_addinfo,
                   ar.student_id, ar.status, s.registration_no, s.rollno
            FROM "${schema}".attendance_sessions sess
            JOIN "${schema}".attendance_records ar ON ar.session_id::text = sess.id::text
@@ -1106,8 +1190,17 @@ export class SrmsOperationsService {
           const existsByName = Array.from(subjectMap.values()).some(
             (s) => s.sub_name.toLowerCase().trim() === r.sub_name.toLowerCase().trim(),
           );
+          const rawAddInfo = String(r.sub_addinfo ?? '').trim();
+          const distinctAddInfo = rawAddInfo && rawAddInfo.toLowerCase() !== subCd.toLowerCase() ? rawAddInfo : undefined;
           if (!subjectMap.has(subCd) && !existsByName) {
-            subjectMap.set(subCd, { sub_cd: subCd, sub_name: r.sub_name });
+            subjectMap.set(subCd, {
+              sub_cd: subCd,
+              sub_name: r.sub_name,
+              ...(distinctAddInfo ? { sub_addinfo: distinctAddInfo } : {}),
+            });
+          } else if (distinctAddInfo) {
+            const matchedSub = subjectMap.get(subCd) || Array.from(subjectMap.values()).find((s) => s.sub_name.toLowerCase().trim() === r.sub_name.toLowerCase().trim());
+            if (matchedSub && !matchedSub.sub_addinfo) matchedSub.sub_addinfo = distinctAddInfo;
           }
           keys.forEach((k) => {
             if (!manualByStudent.has(k)) manualByStudent.set(k, new Map());
@@ -1234,7 +1327,7 @@ export class SrmsOperationsService {
          FROM "${schema}".students s
          WHERE (s.course_cd::text = $1::text OR $1 IS NULL)
            AND ($2::text IS NULL OR s.batch_id::text = $2::text OR s.batch_cd::text = $2::text OR (array_length($3::text[], 1) > 0 AND (s.batch_id::text = ANY($3::text[]) OR s.batch_cd::text = ANY($4::text[]))))
-         ORDER BY s.rollno ASC, s.name ASC`,
+         ORDER BY COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) ASC, s.name ASC`,
         [course_cd ? String(course_cd) : null, batch_cd ? String(batch_cd) : null, matchedBatchIds, matchedBatchCodes],
       )
       .catch(() => []);
@@ -1244,7 +1337,7 @@ export class SrmsOperationsService {
         .queryInTenant(
           targetSlug,
           `SELECT s.id, s.name AS stud_name, s.registration_no AS stud_reg_no, s.rollno AS stud_roll_no, s.course_cd, s.batch_cd, s.batch_id, s.photo_url
-           FROM "${schema}".students s WHERE (s.course_cd::text = $1::text OR $1 IS NULL) ORDER BY s.rollno ASC, s.name ASC LIMIT 200`,
+           FROM "${schema}".students s WHERE (s.course_cd::text = $1::text OR $1 IS NULL) ORDER BY COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) ASC, s.name ASC LIMIT 200`,
           [course_cd ? String(course_cd) : null],
         )
         .catch(() => []);
@@ -1257,6 +1350,7 @@ export class SrmsOperationsService {
                 sess.course_cd, sess.branch_cd, sess.batch_cd, sess.sem_cd, sess.section_cd,
                 COALESCE(sub.code, sub.sub_addinfo, ts.topic, ts.competency_codes, sess.topic_covered, 'LEC') AS sub_cd,
                 COALESCE(sub.name, ts.topic, ts.description, sess.topic_covered, 'Subject') AS sub_name,
+                sub.sub_addinfo AS sub_addinfo,
                 COALESCE(sess.section_cd::text, ts.section, '1') AS resolved_section
          FROM "${schema}".attendance_sessions sess
          LEFT JOIN "${schema}".subjects sub ON sub.id::text = sess.subject_id::text
@@ -1279,6 +1373,7 @@ export class SrmsOperationsService {
         `SELECT ts.id, ts.subject_id,
                 COALESCE(sub.code, sub.sub_addinfo, ts.topic, ts.competency_codes, 'LEC') AS sub_cd,
                 COALESCE(sub.name, ts.topic, ts.description, 'Subject') AS sub_name,
+                sub.sub_addinfo AS sub_addinfo,
                 ts.section, ts.effective_from, ts.effective_until
          FROM "${schema}".timetable_slots ts
          LEFT JOIN "${schema}".subjects sub ON sub.id::text = ts.subject_id::text
@@ -1293,14 +1388,39 @@ export class SrmsOperationsService {
       )
       .catch(() => []);
 
-    const subjectMap = new Map<string, { sub_cd: string; sub_name: string }>();
+    const subjectMap = new Map<string, { sub_cd: string; sub_name: string; sub_addinfo?: string }>();
+    const normalizeDistinctAddInfo = (rawAddInfo: any, subCd: any) => {
+      const a = String(rawAddInfo ?? '').trim();
+      if (!a || a === '-' || a.toLowerCase() === 'null' || a.toLowerCase() === String(subCd || '').trim().toLowerCase()) {
+        return undefined;
+      }
+      return a;
+    };
     sessionRows.forEach((row: any) => {
       const k = String(row.sub_cd || row.subject_id || row.sub_name);
-      if (!subjectMap.has(k)) subjectMap.set(k, { sub_cd: String(row.sub_cd || 'LEC'), sub_name: String(row.sub_name) });
+      const distinctAddInfo = normalizeDistinctAddInfo(row.sub_addinfo, row.sub_cd);
+      if (!subjectMap.has(k)) {
+        subjectMap.set(k, {
+          sub_cd: String(row.sub_cd || 'LEC'),
+          sub_name: String(row.sub_name),
+          ...(distinctAddInfo ? { sub_addinfo: distinctAddInfo } : {}),
+        });
+      } else if (distinctAddInfo && !subjectMap.get(k)!.sub_addinfo) {
+        subjectMap.get(k)!.sub_addinfo = distinctAddInfo;
+      }
     });
     scheduledSlots.forEach((slot: any) => {
       const k = String(slot.sub_cd || slot.subject_id || slot.sub_name);
-      if (!subjectMap.has(k)) subjectMap.set(k, { sub_cd: String(slot.sub_cd || 'LEC'), sub_name: String(slot.sub_name) });
+      const distinctAddInfo = normalizeDistinctAddInfo(slot.sub_addinfo, slot.sub_cd);
+      if (!subjectMap.has(k)) {
+        subjectMap.set(k, {
+          sub_cd: String(slot.sub_cd || 'LEC'),
+          sub_name: String(slot.sub_name),
+          ...(distinctAddInfo ? { sub_addinfo: distinctAddInfo } : {}),
+        });
+      } else if (distinctAddInfo && !subjectMap.get(k)!.sub_addinfo) {
+        subjectMap.get(k)!.sub_addinfo = distinctAddInfo;
+      }
     });
     const subjectList = Array.from(subjectMap.values());
     const subjectColumns = subjectList.map((s) => s.sub_name);

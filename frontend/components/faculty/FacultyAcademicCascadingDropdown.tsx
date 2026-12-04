@@ -20,6 +20,7 @@ import {
   AcademicSubject,
   FacultySubjectLink,
 } from '@/hooks/useTenantAcademicData';
+import { formatSubjectHeaderLabel } from '@/lib/subject-label';
 
 export { normalizeSection, formatSectionLabel };
 
@@ -838,11 +839,21 @@ export default function FacultyAcademicCascadingDropdown({
                     : 'No linked subjects assigned'}
                 </option>
               ) : (
-                visibleSubjects.map((sub) => (
-                  <option key={sub.code || sub.id} value={sub.code || sub.id}>
-                    {sub.sub_addinfo ? `${sub.name} (${sub.sub_addinfo})` : sub.name}
-                  </option>
-                ))
+                visibleSubjects.map((sub) => {
+                  const isSectionTag = Boolean(sub.sub_addinfo && String(sub.sub_addinfo).startsWith('Sec:'));
+                  const baseSubName =
+                    sub.sub_name && sub.mst_sub_name && sub.mst_sub_name !== sub.sub_name
+                      ? `${sub.sub_name} — ${sub.mst_sub_name}`
+                      : sub.sub_name || sub.name;
+                  const label = isSectionTag
+                    ? `${sub.name} (${sub.sub_addinfo})`
+                    : `${formatSubjectHeaderLabel(baseSubName, sub.sub_addinfo, sub.code) || baseSubName}${sub.code ? ` [${sub.code}]` : ''}`;
+                  return (
+                    <option key={sub.code || sub.id} value={sub.code || sub.id}>
+                      {label}
+                    </option>
+                  );
+                })
               )}
             </select>
           </div>

@@ -11,6 +11,15 @@ import { PaginationDto, paginate } from '../common/dto/pagination.dto';
 import { UserRole } from '../common/enums/role.enum';
 
 import { TenantSchemaService } from '../database/tenant-schema.service';
+import {
+  resolvePrimaryRegNo,
+  detectExcelBaseColumns,
+  createCohortStudentResolver,
+  cleanSubjectAddInfo,
+  formatSubjectHeaderLabel,
+  buildSubjectLookupMap,
+  resolveSubjectFromExcelHeader,
+} from '../common/utils/student-identifier.util';
 import * as XLSX from 'xlsx';
 import type * as ExcelJS from 'exceljs';
 
@@ -42,11 +51,13 @@ function normalizeDateInput(dStr?: string): string | null {
 @Injectable()
 export class AttendanceService {
   private readonly logger = new Logger(AttendanceService.name);
+  private static readonly ensuredSchemas = new Set<string>();
+  private static readonly inFlightEnsure = new Map<string, Promise<void>>();
 
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly tenantSchemaService: TenantSchemaService,
-  ) {}
+  ) { }
 
   private getSchema(tenantSlug: string): string {
     const resolved = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
@@ -55,49 +66,60 @@ export class AttendanceService {
 
   // ─── Create Session + Mark Attendance (CLERK / FACULTY) ────────────────────
   private async ensureAttendanceColumns(schema: string) {
-    try {
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS topic_covered VARCHAR(500)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS is_cancelled BOOLEAN DEFAULT false`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS timetable_slot_id UUID`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS section_cd VARCHAR(50)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_records ADD COLUMN IF NOT EXISTS remarks VARCHAR(500)`);
-      await this.ds.query(`ALTER TABLE "${schema}".attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`);
-      await this.ds.query(`
-        UPDATE "${schema}".attendance_sessions s 
-        SET faculty_id = ts.faculty_id::uuid 
-        FROM "${schema}".timetable_slots ts 
-        WHERE s.timetable_slot_id = ts.id 
-          AND s.faculty_id IS NULL 
-          AND ts.faculty_id IS NOT NULL 
-          AND ts.faculty_id ~* '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-      `).catch(() => {});
-      await this.ds.query(`
-        UPDATE "${schema}".attendance_sessions
-        SET course_cd = COALESCE(attendance_sessions.course_cd, ts.course_cd, b.course_cd),
-            branch_cd = COALESCE(attendance_sessions.branch_cd, ts.branch_cd),
-            batch_cd = COALESCE(attendance_sessions.batch_cd, ts.batch_cd, b.batch_cd, b.code),
-            sem_cd = COALESCE(attendance_sessions.sem_cd, ts.semester),
-            section_cd = COALESCE(attendance_sessions.section_cd::text, ts.section, '1')
-        FROM "${schema}".timetable_slots ts
-        LEFT JOIN "${schema}".batches b ON b.id::text = ts.batch_id::text
-        WHERE attendance_sessions.timetable_slot_id::text = ts.id::text
-          AND (attendance_sessions.course_cd IS NULL OR attendance_sessions.batch_cd IS NULL OR attendance_sessions.sem_cd IS NULL)
-      `).catch(() => {});
-      await this.ds.query(`
-        UPDATE "${schema}".attendance_sessions
-        SET course_cd = COALESCE(attendance_sessions.course_cd, b.course_cd),
-            batch_cd = COALESCE(attendance_sessions.batch_cd, b.batch_cd, b.code)
-        FROM "${schema}".batches b
-        WHERE attendance_sessions.batch_id::text = b.id::text
-          AND (attendance_sessions.course_cd IS NULL OR attendance_sessions.batch_cd IS NULL)
-      `).catch(() => {});
-    } catch (e) {
-      // Ignore if columns already exist
+    if (!schema || AttendanceService.ensuredSchemas.has(schema)) return;
+    if (AttendanceService.inFlightEnsure.has(schema)) {
+      return await AttendanceService.inFlightEnsure.get(schema);
     }
+    const promise = (async () => {
+      try {
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS topic_covered VARCHAR(500)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS is_cancelled BOOLEAN DEFAULT false`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS timetable_slot_id UUID`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_sessions ADD COLUMN IF NOT EXISTS section_cd VARCHAR(50)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_records ADD COLUMN IF NOT EXISTS remarks VARCHAR(500)`);
+        await this.ds.query(`ALTER TABLE "${schema}".attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`);
+        await this.ds.query(`
+          UPDATE "${schema}".attendance_sessions s 
+          SET faculty_id = ts.faculty_id::uuid 
+          FROM "${schema}".timetable_slots ts 
+          WHERE s.timetable_slot_id::text = ts.id::text 
+            AND s.faculty_id IS NULL 
+            AND ts.faculty_id IS NOT NULL 
+            AND ts.faculty_id ~* '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+        `).catch(() => { });
+        await this.ds.query(`
+          UPDATE "${schema}".attendance_sessions
+          SET course_cd = COALESCE(attendance_sessions.course_cd, ts.course_cd, b.course_cd),
+              branch_cd = COALESCE(attendance_sessions.branch_cd, ts.branch_cd),
+              batch_cd = COALESCE(attendance_sessions.batch_cd, ts.batch_cd, b.batch_cd, b.code),
+              sem_cd = COALESCE(attendance_sessions.sem_cd, ts.semester),
+              section_cd = COALESCE(attendance_sessions.section_cd::text, ts.section, '1')
+          FROM "${schema}".timetable_slots ts
+          LEFT JOIN "${schema}".batches b ON b.id::text = ts.batch_id::text
+          WHERE attendance_sessions.timetable_slot_id::text = ts.id::text
+            AND (attendance_sessions.course_cd IS NULL OR attendance_sessions.batch_cd IS NULL OR attendance_sessions.sem_cd IS NULL)
+        `).catch(() => { });
+        await this.ds.query(`
+          UPDATE "${schema}".attendance_sessions
+          SET course_cd = COALESCE(attendance_sessions.course_cd, b.course_cd),
+              batch_cd = COALESCE(attendance_sessions.batch_cd, b.batch_cd, b.code)
+          FROM "${schema}".batches b
+          WHERE attendance_sessions.batch_id::text = b.id::text
+            AND (attendance_sessions.course_cd IS NULL OR attendance_sessions.batch_cd IS NULL)
+        `).catch(() => { });
+        AttendanceService.ensuredSchemas.add(schema);
+      } catch (e) {
+        // Ignore if table doesn't exist yet or column already updated
+      } finally {
+        AttendanceService.inFlightEnsure.delete(schema);
+      }
+    })();
+    AttendanceService.inFlightEnsure.set(schema, promise);
+    return await promise;
   }
 
   async createSession(
@@ -178,7 +200,7 @@ export class AttendanceService {
             await this.ds.query(
               `UPDATE "${schema}".timetable_slots SET subject_id = $1 WHERE id = $2`,
               [subjectId, targetSlotUuid],
-            ).catch(() => {});
+            ).catch(() => { });
           }
         }
       }
@@ -823,11 +845,11 @@ export class AttendanceService {
 
     const records = await this.ds.query(
       `SELECT ar.id, ar.status, ar.remarks, ar.marked_at,
-              st.name AS student_name, st.rollno, st.id AS student_id
+              st.name AS student_name, st.registration_no, st.rollno, st.id AS student_id
        FROM "${schema}".attendance_records ar
        JOIN "${schema}".students st ON st.id = ar.student_id
        WHERE ar.session_id=$1
-       ORDER BY st.rollno ASC`,
+       ORDER BY COALESCE(NULLIF(TRIM(st.registration_no), ''), st.rollno) ASC, st.name ASC`,
       [sessionId],
     );
 
@@ -900,7 +922,7 @@ export class AttendanceService {
       const studentProfRes = await this.ds.query(
         `SELECT st.id AS student_uuid, sa.professional_phase, sa.batch_id
          FROM "${schema}".students st
-         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id = st.id
+         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
          WHERE st.id::text = $1 
             OR LOWER(COALESCE(st.rollno,''))          = LOWER($1) 
             OR LOWER(COALESCE(st.registration_no,'')) = LOWER($1)
@@ -913,7 +935,7 @@ export class AttendanceService {
         if (studentProfRes[0].professional_phase) profName = studentProfRes[0].professional_phase;
         if (studentProfRes[0].batch_id) studentBatchId = studentProfRes[0].batch_id;
       }
-    } catch (e) {}
+    } catch (e) { }
 
     // ── Step 1: Fetch actual attendance records for this student ──
     // Match student by UUID, rollno, registration_no, OR direct student_id match
@@ -923,9 +945,9 @@ export class AttendanceService {
     }
 
     const targetMatchClause = resolvedStudentUuid && resolvedStudentUuid !== studentId
-      ? `(ar.student_id = $1 OR ar.student_id = $2 OR ar.student_id::text = $1 OR ar.student_id::text = $2)`
-      : `(ar.student_id::text = $1 OR ar.student_id IN (
-          SELECT id FROM "${schema}".students 
+      ? `(ar.student_id::text = $1::text OR ar.student_id::text = $2::text)`
+      : `(ar.student_id::text = $1::text OR ar.student_id::text IN (
+          SELECT id::text FROM "${schema}".students 
           WHERE id::text = $1 
              OR LOWER(COALESCE(rollno,''))          = LOWER($1) 
              OR LOWER(COALESCE(registration_no,'')) = LOWER($1)
@@ -935,7 +957,7 @@ export class AttendanceService {
     let ai = attParams.length + 1;
 
     if (filters.subjectId && filters.subjectId !== 'all') {
-      attConditions.push(`s.subject_id = $${ai++}`);
+      attConditions.push(`s.subject_id::text = $${ai++}::text`);
       attParams.push(filters.subjectId);
     }
     if (filters.fromDate) {
@@ -966,8 +988,8 @@ export class AttendanceService {
               ), 0.00
             ) AS attendance_percentage
          FROM "${schema}".attendance_records ar
-         JOIN "${schema}".attendance_sessions s ON s.id = ar.session_id
-         JOIN "${schema}".subjects sub ON sub.id = s.subject_id
+         JOIN "${schema}".attendance_sessions s ON s.id::text = ar.session_id::text
+         JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
          WHERE ${attConditions.join(' AND ')}
          GROUP BY sub.id, sub.name, sub.code
          ORDER BY sub.name ASC`,
@@ -985,12 +1007,12 @@ export class AttendanceService {
         timetableSubjects = await this.ds.query(
           `SELECT DISTINCT sub.id, sub.name, sub.code
            FROM "${schema}".timetable_slots ts
-           JOIN "${schema}".subjects sub ON sub.id = ts.subject_id
-           WHERE ts.batch_id = $1 AND ts.subject_id IS NOT NULL
+           JOIN "${schema}".subjects sub ON sub.id::text = ts.subject_id::text
+           WHERE ts.batch_id::text = $1::text AND ts.subject_id IS NOT NULL
            ORDER BY sub.name ASC`,
           [studentBatchId],
         );
-      } catch (e) {}
+      } catch (e) { }
     }
 
     // ── Step 3: Combine actual attendance rows with timetable subjects ──
@@ -999,17 +1021,17 @@ export class AttendanceService {
     // First add all actual attendance rows (subjects with marked records)
     for (const r of actualAttRows) {
       subjectResultMap.set(r.subject_id, {
-        subject_id:            r.subject_id,
-        subject_name:          r.subject_name,
-        subject_code:          r.subject_code,
-        prof_name:             profName,
-        delivery_type_name:    'Theory & Practical',
-        delivery_type_code:    'ALL',
-        total_classes:         parseInt(r.total_classes || 0),
-        present:               parseInt(r.present || 0),
-        absent:                parseInt(r.absent || 0),
-        late:                  parseInt(r.late || 0),
-        excused:               parseInt(r.excused || 0),
+        subject_id: r.subject_id,
+        subject_name: r.subject_name,
+        subject_code: r.subject_code,
+        prof_name: profName,
+        delivery_type_name: 'Theory & Practical',
+        delivery_type_code: 'ALL',
+        total_classes: parseInt(r.total_classes || 0),
+        present: parseInt(r.present || 0),
+        absent: parseInt(r.absent || 0),
+        late: parseInt(r.late || 0),
+        excused: parseInt(r.excused || 0),
         attendance_percentage: parseFloat(r.attendance_percentage || 0.00),
       });
     }
@@ -1023,17 +1045,17 @@ export class AttendanceService {
         );
         if (!matchByName) {
           subjectResultMap.set(ts.id, {
-            subject_id:            ts.id,
-            subject_name:          ts.name,
-            subject_code:          ts.code,
-            prof_name:             profName,
-            delivery_type_name:    'Theory & Practical',
-            delivery_type_code:    'ALL',
-            total_classes:         0,
-            present:               0,
-            absent:                0,
-            late:                  0,
-            excused:               0,
+            subject_id: ts.id,
+            subject_name: ts.name,
+            subject_code: ts.code,
+            prof_name: profName,
+            delivery_type_name: 'Theory & Practical',
+            delivery_type_code: 'ALL',
+            total_classes: 0,
+            present: 0,
+            absent: 0,
+            late: 0,
+            excused: 0,
             attendance_percentage: 0.00,
           });
         }
@@ -1068,14 +1090,14 @@ export class AttendanceService {
   ) {
     const schema = this.getSchema(tenantSlug);
     const conditions = [
-      `(ar.student_id = (SELECT id FROM "${schema}".students WHERE id::text = $1 OR LOWER(COALESCE(rollno,'')) = LOWER($1) OR LOWER(COALESCE(registration_no,'')) = LOWER($1) LIMIT 1) OR ar.student_id::text = $1)`,
+      `(ar.student_id::text = (SELECT id::text FROM "${schema}".students WHERE id::text = $1 OR LOWER(COALESCE(rollno,'')) = LOWER($1) OR LOWER(COALESCE(registration_no,'')) = LOWER($1) LIMIT 1) OR ar.student_id::text = $1)`,
       `s.is_cancelled = false`
     ];
     const params: any[] = [studentId];
     let i = 2;
 
     if (filters.subjectId && filters.subjectId !== 'all') {
-      conditions.push(`s.subject_id = $${i++}`);
+      conditions.push(`s.subject_id::text = $${i++}::text`);
       params.push(filters.subjectId);
     }
     if (filters.fromDate) {
@@ -1108,9 +1130,9 @@ export class AttendanceService {
           sub.code AS subject_code,
           COALESCE(f.name, 'Assigned Faculty') AS faculty_name
        FROM "${schema}".attendance_records ar
-       JOIN "${schema}".attendance_sessions s ON s.id = ar.session_id
-       JOIN "${schema}".subjects sub ON sub.id = s.subject_id
-       LEFT JOIN "${schema}".faculty f ON f.id = s.faculty_id
+       JOIN "${schema}".attendance_sessions s ON s.id::text = ar.session_id::text
+       JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
+       LEFT JOIN "${schema}".faculty f ON f.id::text = s.faculty_id::text
        WHERE ${conditions.join(' AND ')}
        ORDER BY s.session_date DESC, s.start_time DESC`,
       params,
@@ -1138,7 +1160,7 @@ export class AttendanceService {
         batchUuid = bRows[0].id;
         batchCode = bRows[0].code;
       }
-    } catch (e) {}
+    } catch (e) { }
 
     const normFromDate = normalizeDateInput(fromDate);
     const normToDate = normalizeDateInput(toDate);
@@ -1159,7 +1181,7 @@ export class AttendanceService {
     }
 
     if (subjectId && subjectId !== 'all') {
-      sessWhere.push(`s.subject_id = $${pIdx++}`);
+      sessWhere.push(`s.subject_id::text = $${pIdx++}::text`);
       sessParams.push(subjectId);
     }
     if (normFromDate) {
@@ -1191,7 +1213,7 @@ export class AttendanceService {
     }
 
     if (subjectId && subjectId !== 'all') {
-      recWhere.push(`s.subject_id = $${pIdx++}`);
+      recWhere.push(`s.subject_id::text = $${pIdx++}::text`);
       recParams.push(subjectId);
     }
     if (normFromDate) {
@@ -1209,10 +1231,10 @@ export class AttendanceService {
           COUNT(DISTINCT CASE WHEN ar.status = 'LATE' THEN s.id END)::int AS late,
           COUNT(DISTINCT CASE WHEN ar.status = 'EXCUSED' THEN s.id END)::int AS excused
        FROM "${schema}".students st
-       LEFT JOIN "${schema}".student_admissions sa ON sa.student_id = st.id
+       LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
        LEFT JOIN "${schema}".attendance_sessions s ON ${recWhere.join(' AND ')}
-       LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id AND ar.student_id = st.id
-       LEFT JOIN "${schema}".subjects sub ON sub.id = s.subject_id
+       LEFT JOIN "${schema}".attendance_records ar ON ar.session_id::text = s.id::text AND ar.student_id::text = st.id::text
+       LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
        WHERE (st.batch_id::text = $1::text OR st.batch_id::text = $2::text OR sa.batch_id::text = $1::text OR sa.batch_id::text = $2::text OR sa.batch_code ILIKE $1::text OR sa.batch_code ILIKE $2::text OR st.batch_id IS NULL)
        GROUP BY st.id, st.registration_no, st.rollno, st.name
        ORDER BY COALESCE(st.registration_no, st.rollno) ASC, st.name ASC`,
@@ -1261,14 +1283,20 @@ export class AttendanceService {
         batchUuid = bRows[0].id;
         batchCode = bRows[0].code;
       }
-    } catch (e) {}
+    } catch (e) { }
 
     const normFromDate = normalizeDateInput(fromDate);
     const normToDate = normalizeDateInput(toDate);
 
-    const subjects = await this.ds.query(
-      `SELECT id, name, code FROM "${schema}".subjects ORDER BY code ASC`,
-    );
+    const rawSubjects = await this.ds
+      .query(`SELECT id, name, code, sub_addinfo FROM "${schema}".subjects ORDER BY code ASC`)
+      .catch(() =>
+        this.ds.query(`SELECT id, name, code FROM "${schema}".subjects ORDER BY code ASC`),
+      );
+    const subjects = (rawSubjects || []).map((s: any) => ({
+      ...s,
+      sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+    }));
 
     // 1. Calculate actual conducted timetable sessions per subject up to today (or toDate)
     const sessWhereClauses = [
@@ -1338,10 +1366,10 @@ export class AttendanceService {
           COUNT(DISTINCT CASE WHEN ar.status = 'LATE' THEN s.id END)::int AS late,
           COUNT(DISTINCT CASE WHEN ar.status = 'EXCUSED' THEN s.id END)::int AS excused
        FROM "${schema}".students st
-       LEFT JOIN "${schema}".student_admissions sa ON sa.student_id = st.id
+       LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
        LEFT JOIN "${schema}".attendance_sessions s ON ${recWhereClauses.join(' AND ')}
-       LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id AND ar.student_id = st.id
-       LEFT JOIN "${schema}".subjects sub ON sub.id = s.subject_id
+       LEFT JOIN "${schema}".attendance_records ar ON ar.session_id::text = s.id::text AND ar.student_id::text = st.id::text
+       LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
        WHERE (st.batch_id::text = $1::text OR st.batch_id::text = $2::text OR sa.batch_id::text = $1::text OR sa.batch_id::text = $2::text OR sa.batch_code ILIKE $1::text OR sa.batch_code ILIKE $2::text OR st.batch_id IS NULL)
        GROUP BY st.id, st.registration_no, st.rollno, st.name, s.subject_id, sub.code
        ORDER BY COALESCE(st.registration_no, st.rollno) ASC, st.name ASC`,
@@ -1578,7 +1606,7 @@ export class AttendanceService {
           [batchId],
         );
         if (bRows.length) resolvedBatchId = bRows[0].id;
-      } catch (e) {}
+      } catch (e) { }
     }
 
     // Step 3: Build the student query
@@ -1673,7 +1701,7 @@ export class AttendanceService {
          FROM "${schema}".students s
          LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
          ${whereClause}
-         ORDER BY s.rollno ASC, s.name ASC
+         ORDER BY COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) ASC, s.name ASC
          LIMIT 300`,
         params,
       );
@@ -1930,6 +1958,7 @@ export class AttendanceService {
               sub.id                                                              AS subject_id,
               sub.name                                                            AS sub_name,
               COALESCE(sub.code, sub.id::text)                                    AS sub_cd,
+              sub.sub_addinfo                                                     AS sub_addinfo,
               COUNT(ar.id)::int                                                   AS "TotalLectures",
               COUNT(ar.id) FILTER (WHERE ar.status = 'PRESENT')::int              AS "PresentCount",
               COUNT(ar.id) FILTER (WHERE ar.status = 'ABSENT')::int               AS "AbsentCount",
@@ -1940,13 +1969,13 @@ export class AttendanceService {
                 ), 0.00
               )::float AS "AttendancePercentage"
            FROM "${slug}".attendance_records ar
-           JOIN "${slug}".attendance_sessions s ON s.id = ar.session_id
-           JOIN "${slug}".subjects sub ON sub.id = s.subject_id
-           WHERE (ar.student_id = $1 OR ar.student_id::text = $1 OR ar.student_id IN (
-               SELECT id FROM "${slug}".students 
+           JOIN "${slug}".attendance_sessions s ON s.id::text = ar.session_id::text
+           JOIN "${slug}".subjects sub ON sub.id::text = s.subject_id::text
+           WHERE (ar.student_id::text = $1::text OR ar.student_id::text IN (
+               SELECT id::text FROM "${slug}".students 
                WHERE id::text = $2 OR rollno = $2 OR registration_no = $2
            ))
-           GROUP BY sub.id, sub.name, sub.code
+           GROUP BY sub.id, sub.name, sub.code, sub.sub_addinfo
            ORDER BY sub.name ASC`,
           [studentUuid || uid, String(uid)],
         ).catch(() => []);
@@ -1954,6 +1983,7 @@ export class AttendanceService {
         if (Array.isArray(pgAtt) && pgAtt.length > 0) {
           return pgAtt.map((r: any) => ({
             sub_cd: r.sub_cd,
+            sub_addinfo: cleanSubjectAddInfo(r.sub_addinfo, r.sub_cd) || undefined,
             sub_name: r.sub_name,
             stud_reg_no: dynamicRegNo,
             stud_name: dynamicStudName,
@@ -2000,7 +2030,7 @@ export class AttendanceService {
     if (!isBca) {
       try {
         const courseSubjects = await this.ds.query(
-          `SELECT code AS sub_cd, name AS sub_name
+          `SELECT code AS sub_cd, name AS sub_name, sub_addinfo
            FROM "${slug}".subjects
            WHERE course_cd::text = $1 OR course_name ILIKE $2
            ORDER BY name ASC`,
@@ -2010,6 +2040,7 @@ export class AttendanceService {
         if (Array.isArray(courseSubjects) && courseSubjects.length > 0) {
           return courseSubjects.map((s: any) => ({
             sub_cd: s.sub_cd || s.sub_name,
+            sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.sub_cd) || undefined,
             sub_name: s.sub_name,
             stud_reg_no: dynamicRegNo,
             stud_name: dynamicStudName,
@@ -2019,7 +2050,7 @@ export class AttendanceService {
             AttendancePercentage: 0,
           }));
         }
-      } catch {}
+      } catch { }
 
       // If no attendance records or course subjects exist yet, return clean empty list
       return [];
@@ -2224,10 +2255,10 @@ export class AttendanceService {
              $3 AS stud_name,
              CASE WHEN ar.status = 'PRESENT' THEN 'Present' ELSE 'Absent' END AS "IsPresent"
            FROM "${slug}".attendance_records ar
-           JOIN "${slug}".attendance_sessions s ON s.id = ar.session_id
-           JOIN "${slug}".subjects sub ON sub.id = s.subject_id
-           WHERE (ar.student_id::text = $1 OR ar.student_id IN (
-               SELECT id FROM "${slug}".students WHERE id::text = $2 OR registration_no = $2 OR rollno = $2
+           JOIN "${slug}".attendance_sessions s ON s.id::text = ar.session_id::text
+           JOIN "${slug}".subjects sub ON sub.id::text = s.subject_id::text
+           WHERE (ar.student_id::text = $1::text OR ar.student_id::text IN (
+               SELECT id::text FROM "${slug}".students WHERE id::text = $2 OR registration_no = $2 OR rollno = $2
            ))
            AND (sub.code = $4 OR sub.id::text = $4 OR sub.name ILIKE $4)
            ORDER BY s.date DESC`,
@@ -2321,7 +2352,7 @@ export class AttendanceService {
       const dayOffset = i * 86400000;
       const lectureTime = baseTimestamp - dayOffset;
       const slot = timeSlots[i % timeSlots.length];
-      
+
       const shouldBePresent = (presentCount < targetPresent) && (i % 2 === 0 || (totalLecs - i <= targetPresent - presentCount));
       if (shouldBePresent) presentCount++;
 
@@ -2370,7 +2401,7 @@ export class AttendanceService {
            OR s.batch_id::text = ANY($3::text[])
            OR (s.batch_cd::text = '2026' AND $2 IN ('2', '2026', '1'))
          )
-       ORDER BY s.id, s.rollno ASC
+       ORDER BY s.id, COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno) ASC
        LIMIT 500`,
       [coursecd ? String(coursecd) : null, String(ddl_batch), matchedBatchIds],
     ).catch(() => []);
@@ -2388,6 +2419,7 @@ export class AttendanceService {
       `SELECT sess.id AS session_id, sess.subject_id, sess.batch_id, sess.session_date, sess.topic_covered,
               COALESCE(sub.code, sub.sub_addinfo, ts.competency_codes, 'LEC') AS sub_cd,
               COALESCE(sub.name, ts.topic, ts.description, sess.topic_covered, 'Subject') AS sub_name,
+              sub.sub_addinfo AS sub_addinfo,
               COALESCE(sess.section_cd::text, ts.section, '1') AS resolved_section
        FROM "${slug}".attendance_sessions sess
        LEFT JOIN "${slug}".subjects sub ON sub.id::text = sess.subject_id::text
@@ -2429,6 +2461,7 @@ export class AttendanceService {
       `SELECT ts.id, ts.subject_id,
               COALESCE(sub.code, sub.sub_addinfo, ts.competency_codes, ts.topic, 'LEC') AS sub_cd,
               COALESCE(sub.name, ts.topic, ts.description, 'Subject') AS sub_name,
+              sub.sub_addinfo AS sub_addinfo,
               ts.section, ts.effective_from, ts.effective_until
        FROM "${slug}".timetable_slots ts
        LEFT JOIN "${slug}".subjects sub ON sub.id::text = ts.subject_id::text
@@ -2464,32 +2497,44 @@ export class AttendanceService {
     ).catch(() => []);
 
     // 5. Build dynamic subjects map from sessions and scheduled slots
-    const subjectMap = new Map<string, { sub_cd: string; sub_name: string; id: string; hasSession: boolean }>();
+    const subjectMap = new Map<string, { sub_cd: string; sub_name: string; sub_addinfo?: string; id: string; hasSession: boolean }>();
     sessionRows.forEach((r: any) => {
       const key = String(r.sub_cd || r.subject_id || r.sub_name);
+      const addInfo = cleanSubjectAddInfo(r.sub_addinfo, r.sub_cd);
       if (!subjectMap.has(key)) {
         subjectMap.set(key, {
           sub_cd: String(r.sub_cd || 'LEC'),
           sub_name: String(r.sub_name),
+          sub_addinfo: addInfo || undefined,
           id: String(r.subject_id || key),
           hasSession: true,
         });
+      } else if (addInfo && !subjectMap.get(key)!.sub_addinfo) {
+        subjectMap.get(key)!.sub_addinfo = addInfo;
       }
     });
 
     scheduledSlots.forEach((s: any) => {
       const key = String(s.sub_cd || s.subject_id || s.sub_name);
+      const addInfo = cleanSubjectAddInfo(s.sub_addinfo, s.sub_cd);
       if (!subjectMap.has(key)) {
         subjectMap.set(key, {
           sub_cd: String(s.sub_cd || 'LEC'),
           sub_name: String(s.sub_name),
+          sub_addinfo: addInfo || undefined,
           id: String(s.subject_id || key),
           hasSession: false,
         });
+      } else if (addInfo && !subjectMap.get(key)!.sub_addinfo) {
+        subjectMap.get(key)!.sub_addinfo = addInfo;
       }
     });
 
-    const subjects = Array.from(subjectMap.values()).map((s) => ({ sub_cd: s.sub_cd, sub_name: s.sub_name }));
+    const subjects: Array<{ sub_cd: string; sub_name: string; sub_addinfo?: string }> = Array.from(subjectMap.values()).map((s) => ({
+      sub_cd: s.sub_cd,
+      sub_name: s.sub_name,
+      sub_addinfo: s.sub_addinfo,
+    }));
 
     // 6. Query attendance records
     const sessionIds = sessionRows.map((s: any) => String(s.session_id));
@@ -2531,11 +2576,13 @@ export class AttendanceService {
         };
       });
 
+      const regVal = resolvePrimaryRegNo(st) || `#${idx + 1}`;
       return {
         s_no: idx + 1,
         college: resolvedCollege,
-        rollno: st.rollno || st.registration_no || `#${idx + 1}`,
-        registration_no: st.registration_no || st.rollno || `#${idx + 1}`,
+        reg_no: regVal,
+        rollno: regVal,
+        registration_no: st.registration_no || regVal,
         name: (st.name || 'STUDENT').toUpperCase(),
         course: `Course ${st.course_cd || coursecd}`,
         batch: `Batch ${st.batch_cd || ddl_batch}`,
@@ -2667,13 +2714,13 @@ export class AttendanceService {
     const unmappedRows = await this.ds.query(
       `SELECT DISTINCT sub.id AS subject_id, sub.code, sub.name
        FROM "${schema}".attendance_sessions s
-       JOIN "${schema}".subjects sub ON sub.id = s.subject_id
+       JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
        WHERE s.phase_id::text = $1
          AND COALESCE(sub.attendance_status, 'NO_LONGITUDINAL') != 'SEPARATE'
-         AND sub.id NOT IN (
-           SELECT major_subject_id FROM "${schema}".subject_merge_mappings WHERE phase_id::text = $1 AND is_active = true
+         AND sub.id::text NOT IN (
+           SELECT major_subject_id::text FROM "${schema}".subject_merge_mappings WHERE phase_id::text = $1 AND is_active = true
            UNION
-           SELECT child_subject_id FROM "${schema}".subject_merge_mappings WHERE phase_id::text = $1 AND is_active = true
+           SELECT child_subject_id::text FROM "${schema}".subject_merge_mappings WHERE phase_id::text = $1 AND is_active = true
          )`,
       [phaseId],
     ).catch(() => []);
@@ -2723,12 +2770,12 @@ export class AttendanceService {
     const queryParams: any[] = [phaseId];
     let childCondition = '';
     if (childIds.length > 0) {
-      queryParams.push(childIds);
-      childCondition = ` OR (s.subject_id = ANY(${queryParams.length}::uuid[])) `;
+      queryParams.push(childIds.map(String));
+      childCondition = ` OR (s.subject_id::text = ANY($${queryParams.length}::text[])) `;
     }
     if (studentId) {
       queryParams.push(studentId);
-      studentFilter = ` AND (st.id::text = ${queryParams.length} OR st.rollno = ${queryParams.length} OR st.registration_no = ${queryParams.length}) `;
+      studentFilter = ` AND (st.id::text = $${queryParams.length} OR st.rollno = $${queryParams.length} OR st.registration_no = $${queryParams.length}) `;
     }
 
     const rawRows = await this.ds.query(
@@ -2750,8 +2797,8 @@ export class AttendanceService {
          COUNT(DISTINCT CASE WHEN ar.status = 'EXCUSED' THEN s.id END)::int AS excused
        FROM "${schema}".students st
        JOIN "${schema}".attendance_sessions s ON (s.phase_id::text = $1 ${childCondition}) AND s.is_cancelled = false
-       JOIN "${schema}".attendance_records ar ON ar.session_id = s.id AND ar.student_id = st.id
-       JOIN "${schema}".subjects sub ON sub.id = s.subject_id
+       JOIN "${schema}".attendance_records ar ON ar.session_id::text = s.id::text AND ar.student_id::text = st.id::text
+       JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
        WHERE 1=1 ${studentFilter}
        GROUP BY st.id, st.registration_no, st.rollno, st.name, s.subject_id, sub.code, sub.name, sub.attendance_status, session_category
        ORDER BY st.name ASC, sub.name ASC`,
@@ -3021,9 +3068,11 @@ export class AttendanceService {
 
     // 5. Fetch Subjects from Subject Master (matching course, branch, semester)
     const allSubjects = await this.ds.query(
-      `SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+      `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
     ).catch(() =>
-      this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() => [])
+      this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() =>
+        this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() => []),
+      ),
     );
 
     const allOfferings = await this.ds.query(
@@ -3077,13 +3126,13 @@ export class AttendanceService {
        FROM "${schema}".students s
        LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
        WHERE COALESCE(s.is_active, true) = true
-       ORDER BY s.id, COALESCE(NULLIF(s.rollno, ''), s.registration_no, s.name) ASC`,
+       ORDER BY s.id, COALESCE(NULLIF(TRIM(s.registration_no), ''), s.rollno, s.name) ASC`,
     ).catch(() =>
       this.ds.query(
         `SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, section_id
          FROM "${schema}".students
          WHERE COALESCE(is_active, true) = true
-         ORDER BY COALESCE(NULLIF(rollno, ''), registration_no, name) ASC`,
+         ORDER BY COALESCE(NULLIF(TRIM(registration_no), ''), rollno, name) ASC`,
       ).catch(() => []),
     );
 
@@ -3142,8 +3191,8 @@ export class AttendanceService {
       }
       return true;
     }).sort((a: any, b: any) => {
-      const ka = String(a.rollno || a.registration_no || a.name || '').toLowerCase();
-      const kb = String(b.rollno || b.registration_no || b.name || '').toLowerCase();
+      const ka = String(resolvePrimaryRegNo(a) || a.name || '').toLowerCase();
+      const kb = String(resolvePrimaryRegNo(b) || b.name || '').toLowerCase();
       return ka.localeCompare(kb, undefined, { numeric: true });
     });
 
@@ -3203,11 +3252,14 @@ export class AttendanceService {
       }
       const totalAtt = totalLh > 0 ? Number(((totalLa / totalLh) * 100).toFixed(1)) : null;
 
+      const regVal = resolvePrimaryRegNo(st);
       return {
         sl_no: idx + 1,
         id: st.id,
-        roll_no: (st.rollno && String(st.rollno).trim()) || (st.registration_no && String(st.registration_no).trim()) || '',
-        registration_no: st.registration_no || '',
+        reg_no: regVal,
+        roll_no: regVal,
+        registration_no: st.registration_no || regVal,
+        university_roll_no: st.rollno || '',
         student_name: st.name || 'Student',
         colg_cd: colgCd,
         course_cd: courseCd || st.course_cd || '',
@@ -3234,6 +3286,7 @@ export class AttendanceService {
       subjects: matchedSubjects.map((s: any) => ({
         id: s.id,
         code: s.code || s.id,
+        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
         name: s.name || s.code,
       })),
       students: formattedStudents,
@@ -3251,7 +3304,7 @@ export class AttendanceService {
       views: [{ state: 'frozen', xSplit: 3, ySplit: 2 }],
     });
 
-    const baseHeaders = ['sl_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const headerBorder: Partial<ExcelJS.Borders> = {
       top: { style: 'thin', color: { argb: 'FFFFFFFF' } },
@@ -3284,22 +3337,22 @@ export class AttendanceService {
       r2.getCell(colNum).border = headerBorder;
     });
 
-    // Subject columns (2 columns each: LH, LA) with lowercase subject name + bold subject code
+    // Subject columns (2 columns each: LH, LA) with (sub_addinfo) - sub_name + bold subject code
     subjects.forEach((subj: any, idx: number) => {
       const startCol = baseHeaders.length + 1 + idx * 2;
       const endCol = startCol + 1;
       const colorArgb = subjectColors[idx % subjectColors.length];
-      const subjNameLower = String(subj.name || subj.code || '').trim().toLowerCase();
       const subjCode = String(subj.code || '').trim();
+      const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subjCode);
 
       const topCell = r1.getCell(startCol);
-      topCell.value = subjNameLower && subjNameLower !== subjCode.toLowerCase()
+      topCell.value = topLabel
         ? {
-            richText: [
-              { text: `${subjNameLower}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
-              { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
-            ],
-          }
+          richText: [
+            { text: `${topLabel}\n`, font: { name: 'Calibri', size: 9, bold: false, color: { argb: 'FFF1F5F9' } } },
+            { text: subjCode, font: { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } } },
+          ],
+        }
         : subjCode;
 
       ws.mergeCells(1, startCol, 1, endCol);
@@ -3331,9 +3384,10 @@ export class AttendanceService {
       const isEven = rowIdx % 2 === 1;
       const rowBg = isEven ? 'FFF8FAFC' : 'FFFFFFFF';
 
+      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
       const vals = [
         st.sl_no,
-        st.roll_no,
+        regVal,
         st.student_name,
         st.colg_cd,
         st.course_cd,
@@ -3344,7 +3398,8 @@ export class AttendanceService {
       ];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = v;
+        c.value = cIdx === 1 ? String(v ?? '') : v;
+        if (cIdx === 1) c.numFmt = '@';
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
         c.font = { name: 'Calibri', size: 10, bold: cIdx === 1 || cIdx === 2, color: { argb: 'FF1E293B' } };
         c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
@@ -3371,8 +3426,9 @@ export class AttendanceService {
     });
     subjects.forEach((subj: any, idx: number) => {
       const startCol = baseHeaders.length + 1 + idx * 2;
-      const nameLen = String(subj.name || '').length;
-      const perColWidth = Math.max(9, Math.min(18, Math.ceil(nameLen / 2) + 2));
+      const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
+      const nameLen = Math.max(topLabel.length, String(subj.code || '').length + 2);
+      const perColWidth = Math.max(10, Math.min(20, Math.ceil(nameLen / 2) + 2));
       ws.getColumn(startCol).width = perColWidth;
       ws.getColumn(startCol + 1).width = perColWidth;
     });
@@ -3405,10 +3461,11 @@ export class AttendanceService {
 
     const row1 = rows[0] || [];
     const row2 = rows[1] || [];
+    const cols = detectExcelBaseColumns(row1);
 
-    // Locate subject column pairs starting from col 9 (where row2 has LH / LA)
+    // Locate subject column pairs starting from subjectStartCol (where row2 has LH / LA)
     const subjectCols: Array<{ code: string; lhCol: number; laCol: number }> = [];
-    for (let c = 9; c < row1.length; c += 2) {
+    for (let c = cols.subjectStartCol; c < row1.length; c += 2) {
       const code = String(row1[c] || '').trim();
       const subH1 = String(row2[c] || '').trim().toUpperCase();
       const subH2 = String(row2[c + 1] || '').trim().toUpperCase();
@@ -3421,26 +3478,55 @@ export class AttendanceService {
       throw new BadRequestException('No subject columns found starting from column J (index 9). Please use the downloaded Excel format.');
     }
 
-    // Load master lookups
-    const [allSubjects, allStudents, allBatches] = await Promise.all([
-      this.ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => []),
-      this.ds.query(`SELECT id, rollno, registration_no, name FROM "${schema}".students`).catch(() => []),
+    const dataRows = rows.slice(2).filter(r => r && (String(r[cols.regCol] || '').trim() || String(r[cols.nameCol] || '').trim()));
+    if (dataRows.length === 0) {
+      throw new BadRequestException('No student rows found in Excel file.');
+    }
+
+    const sampleRow = dataRows[0];
+    const courseCd = String(sampleRow[cols.courseCol] || body.courseCd || '').trim();
+    const rawBranchCd = String(sampleRow[cols.branchCol] || body.branchCd || '').trim();
+    const batchCdRaw = String(sampleRow[cols.batchCol] || body.batchId || '').trim();
+    const semCd = String(sampleRow[cols.semCol] || body.semester || '1').replace(/\D/g, '').trim() || '1';
+    const secCd = this.normSecCode(sampleRow[cols.secCol] || body.section || '1') || '1';
+
+    // Load master lookups (cohort-scoped student resolution prioritizing registration_no)
+    const [allSubjects, allStudents, allBatches, deptRows] = await Promise.all([
+      this.ds
+        .query(`SELECT id, code, name, sub_addinfo FROM "${schema}".subjects`)
+        .catch(() => this.ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
+      this.ds.query(
+        `SELECT DISTINCT ON (s.id)
+                s.id, s.rollno, s.registration_no, s.name,
+                COALESCE(sa.course_code, s.course_cd) AS course_cd,
+                sa.course_id::text AS sa_course_id,
+                COALESCE(sa.branch_id::text, s.branch_id::text) AS branch_id,
+                sa.branch_code AS sa_branch_code,
+                sa.branch_name AS sa_branch_name,
+                s.department_id::text AS department_id,
+                COALESCE(sa.batch_id::text, s.batch_id::text) AS batch_id,
+                COALESCE(sa.batch_code, s.batch_cd) AS batch_cd,
+                s.admission_year::text AS admission_year
+         FROM "${schema}".students s
+         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
+         ORDER BY s.id`,
+      ).catch(() =>
+        this.ds.query(`SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, admission_year FROM "${schema}".students`).catch(() => []),
+      ),
       this.ds.query(`SELECT id, code, batch_cd, year FROM "${schema}".batches`).catch(() => []),
+      rawBranchCd && rawBranchCd.toUpperCase() !== 'ALL'
+        ? this.ds.query(
+          `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
+          [rawBranchCd],
+        ).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
-    const subjectByCode = new Map<string, any>();
-    for (const s of allSubjects) {
-      if (s.code) subjectByCode.set(String(s.code).trim().toUpperCase(), s);
-      if (s.id) subjectByCode.set(String(s.id).trim().toUpperCase(), s);
-    }
+    const branchCd = deptRows[0]?.branch_cd || deptRows[0]?.code || rawBranchCd;
+    const deptId = deptRows[0]?.id || '';
+    const deptName = deptRows[0]?.name || '';
 
-    const studentByRoll = new Map<string, any>();
-    const studentByName = new Map<string, any>();
-    for (const st of allStudents) {
-      if (st.rollno) studentByRoll.set(String(st.rollno).trim().toUpperCase(), st);
-      if (st.registration_no) studentByRoll.set(String(st.registration_no).trim().toUpperCase(), st);
-      if (st.name) studentByName.set(String(st.name).trim().toLowerCase(), st);
-    }
+    const subjectByCode = buildSubjectLookupMap(allSubjects);
 
     const batchByKey = new Map<string, any>();
     for (const b of allBatches) {
@@ -3450,28 +3536,28 @@ export class AttendanceService {
       if (b.year) batchByKey.set(String(b.year).trim().toLowerCase(), b);
     }
 
-    const dataRows = rows.slice(2).filter(r => r && (String(r[1] || '').trim() || String(r[2] || '').trim()));
-    if (dataRows.length === 0) {
-      throw new BadRequestException('No student rows found in Excel file.');
-    }
-
-    const sampleRow = dataRows[0];
-    const courseCd = String(sampleRow[4] || body.courseCd || '').trim();
-    const branchCd = String(sampleRow[5] || body.branchCd || '').trim();
-    const batchCdRaw = String(sampleRow[6] || body.batchId || '').trim();
-    const semCd = String(sampleRow[7] || body.semester || '1').replace(/\D/g, '').trim() || '1';
-    const secCd = this.normSecCode(sampleRow[8] || body.section || '1') || '1';
-
     const matchedBatch = batchByKey.get(batchCdRaw.toLowerCase());
     const batchId = matchedBatch?.id || null;
     const batchCd = matchedBatch?.batch_cd || matchedBatch?.code || batchCdRaw;
+    const batchYear = matchedBatch?.year ? String(matchedBatch.year).trim() : '';
+
+    const studentResolver = createCohortStudentResolver(allStudents, {
+      courseCd,
+      branchCd,
+      batchCd,
+      batchUuid: batchId || '',
+      batchYear,
+      deptId,
+      deptName,
+    });
+
     const createdBy = user?.id || user?.sub || null;
 
     let subjectsProcessed = 0;
     let subjectsUnchanged = 0;
     let sessionsCreated = 0;
     let recordsSaved = 0;
-    const unmatchedRollNos: string[] = [];
+    const unmatchedRegNos: string[] = [];
     const matchedStudentIds = new Set<string>();
 
     const todayStr = parseToLocalDateString(new Date());
@@ -3503,14 +3589,7 @@ export class AttendanceService {
     if (dateRangeList.length === 0) dateRangeList.push(todayStr);
 
     for (const subjCol of subjectCols) {
-      const headerParts = subjCol.code.split(/[\r\n]+/).map(p => p.trim()).filter(Boolean);
-      let subj = subjectByCode.get(subjCol.code.toUpperCase());
-      if (!subj) {
-        for (const part of headerParts) {
-          subj = subjectByCode.get(part.toUpperCase());
-          if (subj) break;
-        }
-      }
+      let subj = resolveSubjectFromExcelHeader(subjCol.code, subjectByCode);
       if (!subj) continue;
 
       // Determine max LH across rows for this subject
@@ -3518,20 +3597,18 @@ export class AttendanceService {
       const studentEntries: Array<{ studentId: string; lh: number; la: number }> = [];
 
       for (const r of dataRows) {
-        const rollStr = String(r[1] || '').trim();
-        const nameStr = String(r[2] || '').trim();
+        const regStr = String(r[cols.regCol] ?? '').trim();
+        const nameStr = String(r[cols.nameCol] ?? '').trim();
         const lhVal = parseInt(String(r[subjCol.lhCol] ?? '').trim(), 10);
         const laVal = parseInt(String(r[subjCol.laCol] ?? '').trim(), 10);
 
         if (isNaN(lhVal) || lhVal <= 0) continue;
 
-        const st =
-          (rollStr && studentByRoll.get(rollStr.toUpperCase())) ||
-          (nameStr && studentByName.get(nameStr.toLowerCase()));
+        const st = studentResolver.resolve(regStr, nameStr);
 
         if (!st) {
-          if (rollStr && !unmatchedRollNos.includes(rollStr)) {
-            unmatchedRollNos.push(rollStr);
+          if (regStr && !unmatchedRegNos.includes(regStr)) {
+            unmatchedRegNos.push(regStr);
           }
           continue;
         }
@@ -3610,11 +3687,11 @@ export class AttendanceService {
         await this.ds.query(
           `DELETE FROM "${schema}".attendance_records WHERE session_id = ANY($1::uuid[])`,
           [excessIds],
-        ).catch(() => {});
+        ).catch(() => { });
         await this.ds.query(
           `DELETE FROM "${schema}".attendance_sessions WHERE id = ANY($1::uuid[])`,
           [excessIds],
-        ).catch(() => {});
+        ).catch(() => { });
       }
 
       // Add only additional sessions if maxLH increased
@@ -3663,7 +3740,7 @@ export class AttendanceService {
             `DELETE FROM "${schema}".attendance_records
              WHERE student_id::text = $1::text AND session_id = ANY($2::uuid[])`,
             [entry.studentId, extraSessIds],
-          ).catch(() => {});
+          ).catch(() => { });
         }
         for (let idx = 0; idx < limit; idx++) {
           const desiredStatus = idx < entry.la ? 'PRESENT' : 'ABSENT';
@@ -3695,7 +3772,8 @@ export class AttendanceService {
         sessionsCreated,
         recordsSaved,
         studentsMatched: matchedStudentIds.size,
-        unmatchedRollNos,
+        unmatchedRegNos,
+        unmatchedRollNos: unmatchedRegNos,
       },
     };
   }

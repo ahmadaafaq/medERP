@@ -1710,11 +1710,27 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     return syncedCourses;
   }
 
-  async listCourses(tenantSlug?: string, user?: any): Promise<any[]> {
+  private deduplicateCourseRows(rows: any[]): any[] {
+    const seen = new Set<string>();
+    const result: any[] = [];
+    for (const r of rows) {
+      const codeKey = String(r.course_cd || r.code || r.id || '').trim().toLowerCase();
+      const colKey = String(r.college_slug || r.college_id || '').trim().toLowerCase();
+      const key = `${colKey}::${codeKey}`;
+      if (!codeKey || seen.has(key)) continue;
+      seen.add(key);
+      result.push(r);
+    }
+    return result;
+  }
+
+  async listCourses(tenantSlug?: string, user?: any, includeInactive = false): Promise<any[]> {
     if (user && user.role && user.role !== UserRole.SUPER_ADMIN && user.tenantSlug) {
       tenantSlug = user.tenantSlug;
     }
     const colleges = await this.listColleges(user);
+    const activeClause = includeInactive ? '' : 'WHERE COALESCE(is_active, true) = true';
+    const orderClause = `ORDER BY COALESCE(is_active, true) DESC, (CASE WHEN COALESCE(course_cd, code) ~ '^[0-9]+$' THEN COALESCE(course_cd, code)::int ELSE 9999 END) ASC, created_at ASC, code ASC`;
 
     if (tenantSlug && tenantSlug !== 'all') {
       const slug = await this.resolveTenantSlug(tenantSlug);
@@ -1730,17 +1746,20 @@ export class CollegeMasterService implements OnApplicationBootstrap {
                   COALESCE(academic_system, CASE WHEN '${slug}' = 'srms-ims' THEN 'professional' ELSE 'semester' END) AS academic_system,
                   course_cd, course_type, is_active, created_at
            FROM courses
-           ORDER BY created_at ASC, code ASC`,
+           ${activeClause}
+           ${orderClause}`,
         );
 
         if (rows && rows.length > 0) {
-          return rows.map(r => ({
-            ...r,
-            college_id: collegeId,
-            college_name: collegeName,
-            college_code: collegeCode,
-            college_slug: slug,
-          }));
+          return this.deduplicateCourseRows(
+            rows.map(r => ({
+              ...r,
+              college_id: collegeId,
+              college_name: collegeName,
+              college_code: collegeCode,
+              college_slug: slug,
+            })),
+          );
         }
 
         const isSrms = SRMS_FIRM_LOCATIONS.some(l => l.slug === slug || l.locid === slug || l.code === slug);
@@ -1752,15 +1771,18 @@ export class CollegeMasterService implements OnApplicationBootstrap {
                     COALESCE(academic_system, CASE WHEN '${slug}' = 'srms-ims' THEN 'professional' ELSE 'semester' END) AS academic_system,
                     course_cd, course_type, is_active, created_at
              FROM courses
-             ORDER BY created_at ASC, code ASC`,
+             ${activeClause}
+             ${orderClause}`,
           ).catch(() => []);
-          return fresh.map(r => ({
-            ...r,
-            college_id: collegeId,
-            college_name: collegeName,
-            college_code: collegeCode,
-            college_slug: slug,
-          }));
+          return this.deduplicateCourseRows(
+            fresh.map(r => ({
+              ...r,
+              college_id: collegeId,
+              college_name: collegeName,
+              college_code: collegeCode,
+              college_slug: slug,
+            })),
+          );
         }
         return [];
       } catch (err: any) {
@@ -1768,7 +1790,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       }
     }
 
-    // Return aggregated courses across all colleges
+    // Return aggregated active, deduplicated courses across all active colleges
     const allCourses: any[] = [];
     for (const col of colleges) {
       const slug = col.slug;
@@ -1779,7 +1801,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
                   COALESCE(academic_system, CASE WHEN '${slug}' = 'srms-ims' THEN 'professional' ELSE 'semester' END) AS academic_system,
                   course_cd, course_type, is_active, created_at
            FROM "${schema}".courses
-           ORDER BY created_at ASC, code ASC`,
+           ${activeClause}
+           ${orderClause}`,
         );
         for (const r of rows) {
           allCourses.push({
@@ -1796,9 +1819,11 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     }
 
     if (allCourses.length === 0) {
-      return this.syncExternalCourses();
+      const synced = await this.syncExternalCourses();
+      const filteredSynced = includeInactive ? synced : synced.filter(c => c.is_active !== false);
+      return this.deduplicateCourseRows(filteredSynced);
     }
-    return allCourses;
+    return this.deduplicateCourseRows(allCourses);
   }
 
   async createCourse(dto: CreateCourseDto, tenantSlug?: string) {

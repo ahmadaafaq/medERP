@@ -279,8 +279,9 @@ export class CollegeMasterController {
   async listCourses(
     @TenantSlug() tenant: string,
     @CurrentUser() user?: JwtPayload,
+    @Query('include_inactive') includeInactive?: string,
   ) {
-    const data = await this.collegeMasterService.listCourses(tenant, user);
+    const data = await this.collegeMasterService.listCourses(tenant, user, includeInactive === 'true');
     return { success: true, data };
   }
 

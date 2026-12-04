@@ -5,7 +5,7 @@ import { Response } from 'express';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { StudentMasterService } from './student-master.service';
 import {
-  CreateStudentDto, UpdateStudentDto, BulkLinkProfessionalDto, BulkLinkGroupDto, BulkCreateStudentsDto,
+  CreateStudentDto, UpdateStudentDto, BulkLinkProfessionalDto, BulkLinkGroupDto, BulkCreateStudentsDto, BulkDeleteStudentsDto,
 } from './dto/student-master.dto';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -40,6 +40,7 @@ export class StudentMasterController {
     @Query('professionalPhase') professionalPhase?: string,
     @Query('groupId') groupId?: string,
     @Query('linkedOnly') linkedOnly?: string,
+    @Query('status') status?: string,
   ) {
     const effectiveTenant = (queryTenant === 'all' || tenantSlug === 'all')
       ? 'all'
@@ -58,6 +59,7 @@ export class StudentMasterController {
       professionalPhase,
       groupId,
       linkedOnly,
+      status,
     }, user);
   }
 
@@ -167,6 +169,16 @@ export class StudentMasterController {
     @Body() dto: BulkCreateStudentsDto,
   ) {
     return this.studentMasterService.bulkCreateStudents(tenantSlug, dto);
+  }
+
+  @Post('bulk-delete')
+  @ApiOperation({ summary: 'Admin-only bulk delete selected student records from database' })
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
+  async bulkDeleteStudents(
+    @TenantSlug() tenantSlug: string,
+    @Body() dto: BulkDeleteStudentsDto,
+  ) {
+    return this.studentMasterService.bulkDeleteStudents(tenantSlug, dto.studentIds);
   }
 
   @Delete(':id')

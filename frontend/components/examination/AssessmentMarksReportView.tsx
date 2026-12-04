@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Sidebar from '../Sidebar';
 import Header from '../Header';
 import FacultyReportsNav from '../FacultyReportsNav';
+import { formatSubjectHeaderLabel } from '@/lib/subject-label';
 import {
   FileSpreadsheet,
   Printer,
@@ -226,12 +227,12 @@ export default function AssessmentMarksReportView({
     role === 'admin'
       ? 'bg-indigo-500/20 text-indigo-100 border-indigo-400/30'
       : role === 'hod'
-      ? 'bg-amber-500/20 text-amber-100 border-amber-400/30'
-      : role === 'faculty'
-      ? 'bg-teal-500/20 text-teal-100 border-teal-400/30'
-      : role === 'clerk'
-      ? 'bg-rose-500/20 text-rose-100 border-rose-400/30'
-      : 'bg-emerald-500/20 text-emerald-100 border-emerald-400/30';
+        ? 'bg-amber-500/20 text-amber-100 border-amber-400/30'
+        : role === 'faculty'
+          ? 'bg-teal-500/20 text-teal-100 border-teal-400/30'
+          : role === 'clerk'
+            ? 'bg-rose-500/20 text-rose-100 border-rose-400/30'
+            : 'bg-emerald-500/20 text-emerald-100 border-emerald-400/30';
 
   const collegeLabel = report?.college?.name || 'Academic Assessment Report';
 
@@ -325,8 +326,8 @@ export default function AssessmentMarksReportView({
               <span className="font-black text-[#1B1E28] dark:text-white text-sm">{report.studentInfo.name}</span>
             </div>
             <div>
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">Roll No / Reg No</span>
-              <span className="font-mono font-bold text-[#5B4BFF]">{report.studentInfo.roll_no || report.studentInfo.registration_no || '-'}</span>
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Reg No</span>
+              <span className="font-mono font-bold text-[#5B4BFF]">{report.studentInfo.reg_no || report.studentInfo.registration_no || report.studentInfo.roll_no || '-'}</span>
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Course & Branch</span>
@@ -484,11 +485,14 @@ export default function AssessmentMarksReportView({
                 className="w-full px-3 py-2 rounded-xl border border-[#E7EAF3] dark:border-slate-700 bg-[#F6F8FC] dark:bg-slate-800 text-xs font-bold text-[#1B1E28] dark:text-white"
               >
                 <option value="ALL">All Subjects</option>
-                {filteredSubjectOpts.map((s: any) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} — {s.name}
-                  </option>
-                ))}
+                {filteredSubjectOpts.map((s: any) => {
+                  const lbl = formatSubjectHeaderLabel(s.name, s.sub_addinfo, s.code) || s.name;
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {lbl} [{s.code}]
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -548,11 +552,10 @@ export default function AssessmentMarksReportView({
                 key={ex.key}
                 type="button"
                 onClick={() => toggleExam(ex.key)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black transition border cursor-pointer ${
-                  active
-                    ? `${ex.pillBg} text-white border-transparent shadow-xs`
-                    : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-[#E7EAF3] dark:border-slate-700'
-                }`}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition border cursor-pointer ${active
+                  ? `${ex.pillBg} text-white border-transparent shadow-xs`
+                  : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-[#E7EAF3] dark:border-slate-700'
+                  }`}
               >
                 {ex.label} ({ex.title})
               </button>
@@ -612,10 +615,11 @@ export default function AssessmentMarksReportView({
                   {studentSubjects.map((subj: any) => {
                     const pct = subj.percentage;
                     const pass = subj.status === 'PASS';
+                    const formattedTitle = formatSubjectHeaderLabel(subj.subject_name, subj.sub_addinfo, subj.subject_code) || subj.subject_name;
                     return (
                       <tr key={`${subj.subject_id}-${subj.sem_cd}`} className="hover:bg-[#F6F8FC] dark:hover:bg-slate-800/50 transition">
                         <td className="py-3 px-4 font-mono font-black text-[#5B4BFF]">{subj.subject_code}</td>
-                        <td className="py-3 px-4 font-bold text-[#1B1E28] dark:text-white">{subj.subject_name}</td>
+                        <td className="py-3 px-4 font-bold text-[#1B1E28] dark:text-white">{formattedTitle}</td>
                         <td className="py-3 px-4 text-center font-mono">Sem {subj.sem_cd}</td>
                         {examTypes.map((ex) => {
                           const rec = subj.exams?.[ex];
@@ -640,11 +644,10 @@ export default function AssessmentMarksReportView({
                         </td>
                         <td className="py-3 px-4 text-center">
                           <span
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
-                              pass
-                                ? 'bg-[#00C48C]/15 text-[#00C48C]'
-                                : 'bg-rose-500/15 text-rose-500'
-                            }`}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${pass
+                              ? 'bg-[#00C48C]/15 text-[#00C48C]'
+                              : 'bg-rose-500/15 text-rose-500'
+                              }`}
                           >
                             {pass ? `PASS (${subj.grade})` : `LOW (${subj.grade})`}
                           </span>
@@ -665,22 +668,20 @@ export default function AssessmentMarksReportView({
               <button
                 type="button"
                 onClick={() => setActiveTab('matrix')}
-                className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                  activeTab === 'matrix'
-                    ? 'bg-[#5B4BFF] text-white shadow-sm'
-                    : 'bg-[#F6F8FC] dark:bg-slate-800 text-[#4E5969] dark:text-slate-300 hover:text-[#1B1E28]'
-                }`}
+                className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${activeTab === 'matrix'
+                  ? 'bg-[#5B4BFF] text-white shadow-sm'
+                  : 'bg-[#F6F8FC] dark:bg-slate-800 text-[#4E5969] dark:text-slate-300 hover:text-[#1B1E28]'
+                  }`}
               >
                 Student-Wise Marks Matrix ({students.length})
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('subjects')}
-                className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                  activeTab === 'subjects'
-                    ? 'bg-[#F36C21] text-white shadow-sm'
-                    : 'bg-[#F6F8FC] dark:bg-slate-800 text-[#4E5969] dark:text-slate-300 hover:text-[#1B1E28]'
-                }`}
+                className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${activeTab === 'subjects'
+                  ? 'bg-[#F36C21] text-white shadow-sm'
+                  : 'bg-[#F6F8FC] dark:bg-slate-800 text-[#4E5969] dark:text-slate-300 hover:text-[#1B1E28]'
+                  }`}
               >
                 Subject-Wise Analytics ({subjectAnalytics.length})
               </button>
@@ -704,7 +705,7 @@ export default function AssessmentMarksReportView({
                   <thead className="sticky top-0 z-10 bg-[#2D2575] text-white">
                     <tr>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15">sl_no</th>
-                      <th rowSpan={3} className="py-2 px-2.5 border border-white/15">roll_no</th>
+                      <th rowSpan={3} className="py-2 px-2.5 border border-white/15">reg_no</th>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15 min-w-[160px]">student_name</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">course_cd</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">branch_cd</th>
@@ -712,17 +713,17 @@ export default function AssessmentMarksReportView({
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">sem_cd</th>
                       {subjects.map((subj: any, idx: number) => {
                         const bgCls = SUBJECT_HEADER_COLORS[idx % SUBJECT_HEADER_COLORS.length];
-                        const lowerName = String(subj.name || '').trim().toLowerCase();
+                        const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
                         return (
                           <th
                             key={subj.id}
                             colSpan={examTypes.length * 2}
                             className={`py-1.5 px-2.5 border border-white/15 text-center align-middle ${bgCls}`}
-                            title={subj.name}
+                            title={topLabel ? `${topLabel} (${subj.code})` : String(subj.code || '')}
                           >
-                            {lowerName && lowerName !== String(subj.code || '').toLowerCase() && (
-                              <div className="text-[9px] font-normal lowercase text-white/90 leading-tight max-w-[160px] mx-auto truncate">
-                                {lowerName}
+                            {topLabel && (
+                              <div className="text-[9px] font-medium text-white/95 leading-tight max-w-[185px] mx-auto truncate">
+                                {topLabel}
                               </div>
                             )}
                             <div className="text-[11px] font-black tracking-wide leading-tight">{subj.code}</div>
@@ -740,10 +741,10 @@ export default function AssessmentMarksReportView({
                             ex === 'UT'
                               ? 'bg-indigo-600'
                               : ex === 'MID'
-                              ? 'bg-teal-600'
-                              : ex === 'PREU'
-                              ? 'bg-amber-600'
-                              : 'bg-rose-600';
+                                ? 'bg-teal-600'
+                                : ex === 'PREU'
+                                  ? 'bg-amber-600'
+                                  : 'bg-rose-600';
                           return (
                             <th key={`${subj.id}-${ex}`} colSpan={2} className={`py-1 px-2 border border-white/15 text-center font-black ${exBg}`}>
                               {ex}
@@ -770,10 +771,10 @@ export default function AssessmentMarksReportView({
                         pct === null || pct === undefined
                           ? 'text-slate-400'
                           : pct >= 60
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                          : pct >= 40
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
-                          : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300';
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                            : pct >= 40
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                              : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300';
                       return (
                         <tr
                           key={st.id}
@@ -781,7 +782,7 @@ export default function AssessmentMarksReportView({
                           className="hover:bg-[#F6F8FC] dark:hover:bg-slate-800/60 transition cursor-pointer"
                         >
                           <td className="py-2 px-2.5 font-mono text-slate-400">{st.sl_no}</td>
-                          <td className="py-2 px-2.5 font-mono font-bold text-[#5B4BFF]">{st.roll_no || '-'}</td>
+                          <td className="py-2 px-2.5 font-mono font-bold text-[#5B4BFF]">{st.reg_no || st.registration_no || st.roll_no || '-'}</td>
                           <td className="py-2 px-2.5 font-bold text-[#1B1E28] dark:text-white">{st.student_name}</td>
                           <td className="py-2 px-2 font-mono text-slate-500">{st.course_cd}</td>
                           <td className="py-2 px-2 font-mono text-slate-500">{st.branch_cd}</td>
@@ -866,42 +867,45 @@ export default function AssessmentMarksReportView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E7EAF3] dark:divide-slate-800">
-                  {subjectAnalytics.map((sa: any) => (
-                    <tr key={sa.subject_id} className="hover:bg-[#F6F8FC] dark:hover:bg-slate-800/50 transition">
-                      <td className="py-3 px-4 font-mono font-black text-[#5B4BFF]">{sa.subject_code}</td>
-                      <td className="py-3 px-4 font-bold text-[#1B1E28] dark:text-white">{sa.subject_name}</td>
-                      <td className="py-3 px-4 text-center font-mono text-[11px] text-slate-500">
-                        {sa.course_cd || '-'} / {sa.branch_cd || '-'} / Sem {sa.sem_cd || '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono font-bold">{sa.studentsCount}</td>
-                      {examTypes.map((ex) => {
-                        const b = sa.examBreakdown?.[ex];
-                        return (
-                          <td key={ex} className="py-3 px-3 text-center border-l border-[#E7EAF3] dark:border-slate-800 font-mono text-[11px]">
-                            {b ? (
-                              <span>
-                                <strong>{b.avgObt}</strong>/{b.avgTotal}{' '}
-                                <span className="text-slate-400">({b.avgPct}%)</span>
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">-</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                      <td className="py-3 px-4 text-center border-l border-[#E7EAF3] dark:border-slate-800 font-mono font-black text-[#5B4BFF]">
-                        {sa.overallAvgPct !== null ? `${sa.overallAvgPct}%` : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono font-bold text-[#00C48C]">
-                        {sa.highestPct !== null ? `${sa.highestPct}%` : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center">
-                        <span className="px-2.5 py-1 rounded-full bg-[#00C48C]/15 text-[#00C48C] font-black text-[10px]">
-                          {sa.passRate} ({sa.passCount}/{sa.studentsCount})
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {subjectAnalytics.map((sa: any) => {
+                    const formattedTitle = formatSubjectHeaderLabel(sa.subject_name, sa.sub_addinfo, sa.subject_code) || sa.subject_name;
+                    return (
+                      <tr key={sa.subject_id} className="hover:bg-[#F6F8FC] dark:hover:bg-slate-800/50 transition">
+                        <td className="py-3 px-4 font-mono font-black text-[#5B4BFF]">{sa.subject_code}</td>
+                        <td className="py-3 px-4 font-bold text-[#1B1E28] dark:text-white">{formattedTitle}</td>
+                        <td className="py-3 px-4 text-center font-mono text-[11px] text-slate-500">
+                          {sa.course_cd || '-'} / {sa.branch_cd || '-'} / Sem {sa.sem_cd || '-'}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold">{sa.studentsCount}</td>
+                        {examTypes.map((ex) => {
+                          const b = sa.examBreakdown?.[ex];
+                          return (
+                            <td key={ex} className="py-3 px-3 text-center border-l border-[#E7EAF3] dark:border-slate-800 font-mono text-[11px]">
+                              {b ? (
+                                <span>
+                                  <strong>{b.avgObt}</strong>/{b.avgTotal}{' '}
+                                  <span className="text-slate-400">({b.avgPct}%)</span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">-</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="py-3 px-4 text-center border-l border-[#E7EAF3] dark:border-slate-800 font-mono font-black text-[#5B4BFF]">
+                          {sa.overallAvgPct !== null ? `${sa.overallAvgPct}%` : '-'}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-[#00C48C]">
+                          {sa.highestPct !== null ? `${sa.highestPct}%` : '-'}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className="px-2.5 py-1 rounded-full bg-[#00C48C]/15 text-[#00C48C] font-black text-[10px]">
+                            {sa.passRate} ({sa.passCount}/{sa.studentsCount})
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -922,7 +926,7 @@ export default function AssessmentMarksReportView({
             <div className="p-5 bg-[#2D2575] text-white flex items-center justify-between gap-3">
               <div>
                 <span className="text-[10px] font-mono uppercase tracking-widest text-white/75">
-                  Roll No: {selectedStudent.roll_no || selectedStudent.registration_no || '-'} • Course {selectedStudent.course_cd} • Sem {selectedStudent.sem_cd}
+                  Reg No: {selectedStudent.reg_no || selectedStudent.registration_no || selectedStudent.roll_no || '-'} • Course {selectedStudent.course_cd} • Sem {selectedStudent.sem_cd}
                 </span>
                 <h3 className="text-lg font-black">{selectedStudent.student_name}</h3>
               </div>
@@ -964,11 +968,12 @@ export default function AssessmentMarksReportView({
                     {subjects.map((subj: any) => {
                       const subjMarks = selectedStudent.marks?.[subj.id];
                       if (!subjMarks || Object.keys(subjMarks).length === 0) return null;
+                      const formattedTitle = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code) || subj.name;
                       return (
                         <tr key={subj.id}>
                           <td className="py-2.5 px-3">
                             <span className="font-mono font-bold text-[#5B4BFF] mr-1.5">{subj.code}</span>
-                            <span className="font-bold text-[#1B1E28] dark:text-white">{subj.name}</span>
+                            <span className="font-bold text-[#1B1E28] dark:text-white">{formattedTitle}</span>
                           </td>
                           {examTypes.map((ex) => {
                             const rec = subjMarks[ex];

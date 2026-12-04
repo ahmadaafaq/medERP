@@ -7,6 +7,7 @@ import FacultyAcademicCascadingDropdown, {
   AcademicCascadingState,
 } from '@/components/faculty/FacultyAcademicCascadingDropdown';
 import AttendanceExcelModal from './AttendanceExcelModal';
+import { formatSubjectHeaderLabel } from '@/lib/subject-label';
 
 interface DropdownItem {
   id: string;
@@ -22,6 +23,7 @@ interface TimetableSlot {
   subject_id?: string;
   subject_name?: string;
   subject_code?: string;
+  subject_paper_code?: string;
   faculty_id?: string;
   faculty_name?: string;
   room?: string;
@@ -99,6 +101,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [selectedSubjectName, setSelectedSubjectName] = useState<string>('');
   const [selectedSubjectCode, setSelectedSubjectCode] = useState<string>('');
+  const [selectedSubjectAddInfo, setSelectedSubjectAddInfo] = useState<string>('');
   const [isManualSession, setIsManualSession] = useState<boolean>(false);
   const [manualDate, setManualDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
 
@@ -288,12 +291,16 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
     const sub = state.subject;
     if (sub) {
       setSelectedSubject(sub.id || sub.code || sub.sub_cd || '');
-      setSelectedSubjectName(sub.name || sub.sub_name || sub.mst_sub_name || '');
+      setSelectedSubjectName(sub.sub_name || sub.mst_sub_name || sub.name || '');
       setSelectedSubjectCode(sub.code || sub.sub_cd || sub.sub_addinfo || '');
+      setSelectedSubjectAddInfo(
+        sub.sub_addinfo && !String(sub.sub_addinfo).startsWith('Sec:') ? String(sub.sub_addinfo) : '',
+      );
     } else {
       setSelectedSubject('');
       setSelectedSubjectName('');
       setSelectedSubjectCode('');
+      setSelectedSubjectAddInfo('');
     }
 
     // Live Downstream Synchronization: auto-load schedule once Course, Branch & Batch are resolved
@@ -1835,7 +1842,14 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
 
                       {/* 3. Subject Name & Academic Scope */}
                       <h4 className="text-xs md:text-sm font-black text-[#1B1E28] dark:text-white line-clamp-1 group-hover:text-[#5B4BFF] transition-colors">
-                        {slot.subject_name || slot.topic || (slot.description ? slot.description.replace(/\([^)]*\)/g, '').trim() : 'Scheduled Lecture')}
+                        {formatSubjectHeaderLabel(
+                          slot.subject_name || slot.topic || (slot.description ? slot.description.replace(/\([^)]*\)/g, '').trim() : 'Scheduled Lecture'),
+                          slot.subject_paper_code,
+                          slot.subject_code,
+                        ) ||
+                          slot.subject_name ||
+                          slot.topic ||
+                          'Scheduled Lecture'}
                       </h4>
                       <p className="text-[11px] text-[#4E5969] dark:text-slate-400 font-mono mt-0.5">
                         {slot.subject_code && !isCourseName(slot.subject_code) ? `[${slot.subject_code}] ` : ''}
@@ -2119,7 +2133,9 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                           </span>
                           <span className="text-xs text-slate-400">•</span>
                           <h3 className="text-sm font-black text-[#1B1E28] dark:text-white">
-                            {(selectedSlot ? selectedSlot.subject_name : selectedSubjectName) || 'Subject Session'}
+                            {(selectedSlot
+                              ? formatSubjectHeaderLabel(selectedSlot.subject_name, selectedSlot.subject_paper_code, selectedSlot.subject_code) || selectedSlot.subject_name
+                              : formatSubjectHeaderLabel(selectedSubjectName, selectedSubjectAddInfo, selectedSubjectCode) || selectedSubjectName) || 'Subject Session'}
                           </h3>
                           {isManualSession && (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#5B4BFF]/10 text-[#5B4BFF] border border-[#5B4BFF]/20">
@@ -2248,7 +2264,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                       <table className="w-full text-left border-collapse text-xs">
                         <thead className="bg-[#F6F8FC] dark:bg-slate-900 sticky top-0 z-10 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                           <tr>
-                            <th className="py-2.5 px-3">Roll</th>
+                            <th className="py-2.5 px-3">Reg No</th>
                             <th className="py-2.5 px-3">Student Name</th>
                             <th className="py-2.5 px-3">Status</th>
                             <th className="py-2.5 px-3">Database Track</th>
@@ -2259,7 +2275,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                           {displayedStudents.map((s) => (
                             <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30">
                               <td className="py-2 px-3 font-bold text-slate-600 dark:text-slate-400">
-                                {s.rollno || s.stud_reg_no || '-'}
+                                {s.stud_reg_no || s.rollno || '-'}
                               </td>
                               <td className="py-2 px-3 font-semibold text-[#1B1E28] dark:text-white">
                                 <div className="flex items-center gap-2.5">
