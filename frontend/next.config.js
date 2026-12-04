@@ -29,15 +29,24 @@ if (backendBase.includes('localhost:8081')) {
 
 const isStandalone = process.env.NODE_ENV === 'production' && (process.env.NEXT_OUTPUT_STANDALONE === 'true' || process.env.STANDALONE === 'true');
 const isDockerBuild = process.env.DOCKER_BUILD === 'true' || process.env.NEXT_OUTPUT_STANDALONE === 'true';
+const isLowMemBuild = process.env.LOW_MEM_BUILD === 'true';
+const skipBuildChecks = process.env.SKIP_BUILD_CHECKS === 'true';
 
 const nextConfig = {
   ...(isStandalone ? { output: 'standalone' } : {}),
+  ...(skipBuildChecks
+    ? {
+        eslint: { ignoreDuringBuilds: true },
+        typescript: { ignoreBuildErrors: true },
+      }
+    : {}),
   reactStrictMode: true,
   swcMinify: true,
   productionBrowserSourceMaps: false,
   experimental: {
-    webpackBuildWorker: true,
-    ...(isDockerBuild ? { workerThreads: false, cpus: 1 } : {}),
+    optimizePackageImports: ['lucide-react'],
+    webpackBuildWorker: !isDockerBuild && !isLowMemBuild,
+    ...(isLowMemBuild ? { workerThreads: false, cpus: 1 } : {}),
   },
   webpack: (config) => {
     const fs = require('fs');
@@ -50,9 +59,6 @@ const nextConfig = {
       '@mederp/shared$': resolvedShared,
       '@mederp/shared': fs.existsSync(localShared) ? path.resolve(__dirname, 'shared') : path.resolve(__dirname, '../shared/dist'),
     };
-    if (isDockerBuild) {
-      config.cache = false;
-    }
     return config;
   },
   async rewrites() {
