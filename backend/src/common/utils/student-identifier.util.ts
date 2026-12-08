@@ -21,8 +21,13 @@ export function normalizeIdentifierValue(val: any): string {
   return String(val).trim();
 }
 
+export function resolveStudentRollNo(st: any): string {
+  return normalizeIdentifierValue(st?.rollno ?? st?.university_roll_no);
+}
+
 export interface ExcelBaseColumns {
   regCol: number;
+  rollCol: number;
   nameCol: number;
   colgCol: number;
   courseCol: number;
@@ -40,7 +45,8 @@ export function detectExcelBaseColumns(row1: any[] = []): ExcelBaseColumns {
       .toLowerCase()
       .replace(/\s+/g, '_');
 
-  let regCol = 1;
+  let explicitRegCol: number | null = null;
+  let explicitRollCol: number | null = null;
   let nameCol = 2;
   let colgCol = 3;
   let courseCol = 4;
@@ -52,8 +58,10 @@ export function detectExcelBaseColumns(row1: any[] = []): ExcelBaseColumns {
   row1.forEach((cell, idx) => {
     const key = norm(cell);
     if (!key) return;
-    if (['reg_no', 'registration_no', 'stud_reg_no', 'regno', 'roll_no', 'rollno'].includes(key)) {
-      regCol = idx;
+    if (['reg_no', 'registration_no', 'stud_reg_no', 'regno'].includes(key)) {
+      explicitRegCol = idx;
+    } else if (['roll_no', 'rollno', 'university_roll_no'].includes(key)) {
+      explicitRollCol = idx;
     } else if (['student_name', 'stud_name', 'name'].includes(key)) {
       nameCol = idx;
     } else if (['colg_cd', 'college_cd', 'college_code'].includes(key)) {
@@ -71,9 +79,14 @@ export function detectExcelBaseColumns(row1: any[] = []): ExcelBaseColumns {
     }
   });
 
-  const maxMetaCol = Math.max(regCol, nameCol, colgCol, courseCol, branchCol, batchCol, semCol, secCol);
+  // Preserve backward compatibility for legacy 9-column sheets that lack a separate roll_no column
+  const regCol = explicitRegCol !== null ? explicitRegCol : explicitRollCol !== null ? explicitRollCol : 1;
+  const rollCol = explicitRegCol !== null && explicitRollCol !== null ? explicitRollCol : -1;
+
+  const maxMetaCol = Math.max(regCol, rollCol, nameCol, colgCol, courseCol, branchCol, batchCol, semCol, secCol);
   return {
     regCol,
+    rollCol,
     nameCol,
     colgCol,
     courseCol,
@@ -183,7 +196,7 @@ export function createCohortStudentResolver(
 
   return {
     cohortSize: cohortStudents.length,
-    resolve(rawIdentifier: any, rawName?: any): any | null {
+    resolve(rawIdentifier: any, rawName?: any, rawAltIdentifier?: any): any | null {
       const idKey = normalizeIdentifierValue(rawIdentifier).toUpperCase();
       if (idKey) {
         const hit =
@@ -193,11 +206,20 @@ export function createCohortStudentResolver(
           allByRoll.get(idKey);
         if (hit) return hit;
       }
+      const altIdKey = normalizeIdentifierValue(rawAltIdentifier).toUpperCase();
+      if (altIdKey) {
+        const altHit =
+          cohortByRoll.get(altIdKey) ||
+          allByRoll.get(altIdKey) ||
+          cohortByReg.get(altIdKey) ||
+          allByReg.get(altIdKey);
+        if (altHit) return altHit;
+      }
       const nameKey = String(rawName || '').trim().toLowerCase().replace(/\s+/g, ' ');
-      if (nameKey && !idKey) {
+      if (nameKey && !idKey && !altIdKey) {
         return cohortUniqueByName.get(nameKey) || null;
       }
-      // Only allow name fallback when identifier was missing/blank so mismatched reg_no cannot overwrite a different student
+      // Only allow name fallback when identifiers were missing/blank so mismatched ids cannot overwrite a different student
       return null;
     },
   };

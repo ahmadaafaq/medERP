@@ -150,26 +150,38 @@ export class SrmsMasterService {
 
   private async ensureTenantCollegesTable(slug: string): Promise<void> {
     const schema = `tenant_${slug}`;
-    await this.tenantSchemaService
-      .queryInTenant(
-        slug,
-        `CREATE TABLE IF NOT EXISTS "${schema}".colleges (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          tenant_id UUID,
-          code VARCHAR(50),
-          colg_cd VARCHAR(50),
-          name VARCHAR(255) NOT NULL,
-          slug VARCHAR(100),
-          domain VARCHAR(255),
-          plan VARCHAR(50) DEFAULT 'enterprise',
-          primary_color VARCHAR(50) DEFAULT '#5B4BFF',
-          logo_url TEXT,
-          is_active BOOLEAN DEFAULT true,
-          created_at TIMESTAMPTZ DEFAULT NOW(),
-          updated_at TIMESTAMPTZ DEFAULT NOW()
-        )`,
-      )
-      .catch(() => {});
+    await this.tenantSchemaService.ensureTableAndColumns(
+      schema,
+      'colleges',
+      [
+        { name: 'tenant_id', ddl: 'tenant_id UUID' },
+        { name: 'code', ddl: 'code VARCHAR(50)' },
+        { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        { name: 'name', ddl: 'name VARCHAR(255)' },
+        { name: 'slug', ddl: 'slug VARCHAR(100)' },
+        { name: 'domain', ddl: 'domain VARCHAR(255)' },
+        { name: 'plan', ddl: "plan VARCHAR(50) DEFAULT 'enterprise'" },
+        { name: 'primary_color', ddl: "primary_color VARCHAR(50) DEFAULT '#5B4BFF'" },
+        { name: 'logo_url', ddl: 'logo_url TEXT' },
+        { name: 'is_active', ddl: 'is_active BOOLEAN DEFAULT true' },
+        { name: 'updated_at', ddl: 'updated_at TIMESTAMPTZ DEFAULT NOW()' },
+      ],
+      `CREATE TABLE IF NOT EXISTS "${schema}".colleges (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id UUID,
+        code VARCHAR(50),
+        colg_cd VARCHAR(50),
+        name VARCHAR(255) NOT NULL,
+        slug VARCHAR(100),
+        domain VARCHAR(255),
+        plan VARCHAR(50) DEFAULT 'enterprise',
+        primary_color VARCHAR(50) DEFAULT '#5B4BFF',
+        logo_url TEXT,
+        is_active BOOLEAN DEFAULT true,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )`,
+    );
   }
 
   private async resolveTenantMeta(slug: string) {

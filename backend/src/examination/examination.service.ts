@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import {
   resolvePrimaryRegNo,
+  resolveStudentRollNo,
   detectExcelBaseColumns,
   createCohortStudentResolver,
   cleanSubjectAddInfo,
@@ -3572,14 +3573,15 @@ export class ExaminationService {
       const overallPct = totalMax > 0 ? Number(((totalObt / totalMax) * 100).toFixed(1)) : null;
 
       const regVal = resolvePrimaryRegNo(st);
+      const rollVal = resolveStudentRollNo(st);
 
       return {
         sl_no: idx + 1,
         id: st.id,
         reg_no: regVal,
-        roll_no: regVal,
+        roll_no: rollVal,
         registration_no: st.registration_no || regVal,
-        university_roll_no: st.rollno || '',
+        university_roll_no: rollVal,
         student_name: st.name || 'Student',
         colg_cd: colgCd,
         course_cd: courseCd || st.course_cd || '',
@@ -3623,10 +3625,10 @@ export class ExaminationService {
     const wb = new ExcelJS.Workbook();
     const sheetTitle = `Marks_${codes.course_cd || 'Sheet'}`.slice(0, 31);
     const ws = wb.addWorksheet(sheetTitle, {
-      views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
+      views: [{ state: 'frozen', xSplit: 4, ySplit: 3 }],
     });
 
-    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const examColors: Record<string, string> = {
       UT: 'FF4F46E5',
@@ -3654,7 +3656,7 @@ export class ExaminationService {
     r2.height = 22;
     r3.height = 20;
 
-    // Columns A..I merged vertically across Rows 1..3
+    // Columns A..J merged vertically across Rows 1..3
     baseHeaders.forEach((h, idx) => {
       const colNum = idx + 1;
       const cell = r1.getCell(colNum);
@@ -3733,15 +3735,22 @@ export class ExaminationService {
       const isEven = rowIdx % 2 === 1;
       const rowBg = isEven ? 'FFF8FAFC' : 'FFFFFFFF';
 
-      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
-      const vals = [st.sl_no, regVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      const regVal = st.reg_no || st.registration_no || '';
+      const rollVal =
+        st.university_roll_no !== undefined
+          ? st.university_roll_no
+          : st.roll_no && st.roll_no !== regVal
+            ? st.roll_no
+            : '';
+      const vals = [st.sl_no, regVal, rollVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = cIdx === 1 ? String(v ?? '') : v;
-        if (cIdx === 1) c.numFmt = '@';
+        const isIdCol = cIdx === 1 || cIdx === 2;
+        c.value = isIdCol ? String(v ?? '') : v;
+        if (isIdCol) c.numFmt = '@';
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
-        c.font = { name: 'Calibri', size: 10, bold: cIdx === 1 || cIdx === 2, color: { argb: 'FF1E293B' } };
-        c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
+        c.font = { name: 'Calibri', size: 10, bold: cIdx >= 1 && cIdx <= 3, color: { argb: 'FF1E293B' } };
+        c.alignment = { horizontal: cIdx === 3 ? 'left' : 'center', vertical: 'middle' };
         c.border = cellBorder;
       });
 
@@ -3768,7 +3777,7 @@ export class ExaminationService {
       });
     });
 
-    const baseWidths = [7, 16, 26, 11, 14, 14, 10, 9, 9];
+    const baseWidths = [7, 16, 18, 26, 11, 14, 14, 10, 9, 9];
     baseWidths.forEach((w, idx) => {
       ws.getColumn(idx + 1).width = w;
     });
@@ -3819,7 +3828,13 @@ export class ExaminationService {
 
     const dataRows = rows
       .slice(3)
-      .filter((r) => r && (String(r[cols.regCol] ?? '').trim() || String(r[cols.nameCol] ?? '').trim()));
+      .filter(
+        (r) =>
+          r &&
+          (String(r[cols.regCol] ?? '').trim() ||
+            (cols.rollCol >= 0 && String(r[cols.rollCol] ?? '').trim()) ||
+            String(r[cols.nameCol] ?? '').trim()),
+      );
     if (dataRows.length === 0) {
       throw new BadRequestException('No student rows found in Excel file.');
     }
@@ -3926,6 +3941,7 @@ export class ExaminationService {
     for (const mc of markCols) {
       for (const r of dataRows) {
         const regStr = String(r[cols.regCol] ?? '').trim();
+        const rollStr = cols.rollCol >= 0 ? String(r[cols.rollCol] ?? '').trim() : '';
         const nameStr = String(r[cols.nameCol] ?? '').trim();
         const rawObt = String(r[mc.obtCol] ?? '').trim();
         const rawTot = String(r[mc.totCol] ?? '').trim();
@@ -3935,9 +3951,10 @@ export class ExaminationService {
         const totVal = rawTot !== '' ? parseFloat(rawTot) : fallbackTotals[mc.examType];
         if (isNaN(obtVal) || isNaN(totVal) || totVal <= 0) continue;
 
-        const st = studentResolver.resolve(regStr, nameStr);
+        const st = studentResolver.resolve(regStr, nameStr, rollStr);
         if (!st) {
-          if (regStr && !unmatchedRegNos.includes(regStr)) unmatchedRegNos.push(regStr);
+          const errId = regStr || rollStr;
+          if (errId && !unmatchedRegNos.includes(errId)) unmatchedRegNos.push(errId);
           continue;
         }
 
@@ -4448,9 +4465,9 @@ export class ExaminationService {
           id: st.id,
           name: st.name,
           reg_no: resolvePrimaryRegNo(st),
-          roll_no: resolvePrimaryRegNo(st),
+          roll_no: resolveStudentRollNo(st),
           registration_no: st.registration_no || '',
-          university_roll_no: st.rollno || '',
+          university_roll_no: resolveStudentRollNo(st),
           course_name: st.course_name || st.course_cd || '',
           branch_name: st.branch_name || '',
           batch_name: st.batch_name || st.batch_cd || '',
@@ -4468,8 +4485,9 @@ export class ExaminationService {
             sl_no: 1,
             id: st.id,
             reg_no: resolvePrimaryRegNo(st),
-            roll_no: resolvePrimaryRegNo(st),
+            roll_no: resolveStudentRollNo(st),
             registration_no: st.registration_no || '',
+            university_roll_no: resolveStudentRollNo(st),
             student_name: st.name,
             colg_cd: collegeInfo.code,
             course_cd: st.course_cd || st.course_name || '',
@@ -4685,12 +4703,13 @@ export class ExaminationService {
       const stKey = String(r.student_id);
       if (!studentRowMap.has(stKey)) {
         const primaryReg = resolvePrimaryRegNo(r);
+        const rollVal = resolveStudentRollNo(r);
         studentRowMap.set(stKey, {
           id: stKey,
           reg_no: primaryReg,
-          roll_no: primaryReg,
+          roll_no: rollVal,
           registration_no: r.registration_no || primaryReg,
-          university_roll_no: r.rollno || '',
+          university_roll_no: rollVal,
           student_name: r.student_name || 'Student',
           colg_cd: collegeInfo.code,
           course_cd: r.course_cd || '',
@@ -4886,9 +4905,9 @@ export class ExaminationService {
     }
 
     const ws = wb.addWorksheet('Marks_Evaluation_Report', {
-      views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }],
+      views: [{ state: 'frozen', xSplit: 4, ySplit: 3 }],
     });
-    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const examColors: Record<string, string> = { UT: 'FF4F46E5', MID: 'FF0D9488', PREU: 'FFD97706', EXTU: 'FFE11D48' };
     const r1 = ws.getRow(1);
@@ -4958,13 +4977,20 @@ export class ExaminationService {
 
     report.students.forEach((st: any, rowIdx: number) => {
       const row = ws.getRow(4 + rowIdx);
-      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
-      const vals = [st.sl_no, regVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      const regVal = st.reg_no || st.registration_no || '';
+      const rollVal =
+        st.university_roll_no !== undefined
+          ? st.university_roll_no
+          : st.roll_no && st.roll_no !== regVal
+            ? st.roll_no
+            : '';
+      const vals = [st.sl_no, regVal, rollVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = cIdx === 1 ? String(v ?? '') : v;
-        if (cIdx === 1) c.numFmt = '@';
-        c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
+        const isIdCol = cIdx === 1 || cIdx === 2;
+        c.value = isIdCol ? String(v ?? '') : v;
+        if (isIdCol) c.numFmt = '@';
+        c.alignment = { horizontal: cIdx === 3 ? 'left' : 'center', vertical: 'middle' };
         c.border = cellBorder;
       });
       subjects.forEach((subj: any, sIdx: number) => {
@@ -4989,7 +5015,7 @@ export class ExaminationService {
       pctC.border = cellBorder;
     });
 
-    [7, 16, 26, 11, 14, 14, 10, 9, 9].forEach((w, idx) => { ws.getColumn(idx + 1).width = w; });
+    [7, 16, 18, 26, 11, 14, 14, 10, 9, 9].forEach((w, idx) => { ws.getColumn(idx + 1).width = w; });
     for (let c = baseHeaders.length + 1; c <= overallCol; c++) ws.getColumn(c).width = 11;
 
     const outBuf = await wb.xlsx.writeBuffer();
@@ -5108,11 +5134,13 @@ export class ExaminationService {
         }
       }
 
+      const resolvedReg = st.reg_no || st.registration_no || st.roll_no || '-';
       return {
         id: st.id,
-        reg_no: st.reg_no || st.registration_no || st.roll_no || '-',
-        roll_no: st.roll_no || '-',
+        reg_no: resolvedReg,
+        roll_no: resolvedReg,
         registration_no: st.registration_no || '',
+        university_roll_no: st.university_roll_no || (st.roll_no && st.roll_no !== resolvedReg ? st.roll_no : '') || '',
         student_name: st.student_name || 'Student',
         course_cd: st.course_cd || 'GENERAL',
         course_name: resolveCourseName(st.course_cd || 'GENERAL'),

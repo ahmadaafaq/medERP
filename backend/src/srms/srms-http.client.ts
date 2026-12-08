@@ -19,18 +19,38 @@ export const SRMS_COLLEGE_SLUG_MAP: Record<string, string> = {
 };
 
 let _sharedSrmsAgent: https.Agent | null = null;
+let _freshSrmsAgent: https.Agent | null = null;
 
-export function getPortalTlsAgent(): https.Agent {
-  if (_sharedSrmsAgent) return _sharedSrmsAgent;
+function buildPortalTlsAgent(keepAlive: boolean): https.Agent {
   const caPath = process.env.PORTAL_CA_CERT_PATH || process.env.SRMS_CA_CERT_PATH;
   const ca = caPath && fs.existsSync(caPath) ? fs.readFileSync(caPath, 'utf8') : undefined;
-  _sharedSrmsAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 10,
+  return new https.Agent({
+    keepAlive,
+    maxSockets: keepAlive ? 10 : 25,
+    maxFreeSockets: keepAlive ? 5 : 0,
+    scheduling: 'lifo',
     rejectUnauthorized: true,
     ...(ca ? { ca } : {}),
   });
+}
+
+export function getPortalTlsAgent(): https.Agent {
+  if (_sharedSrmsAgent) return _sharedSrmsAgent;
+  _sharedSrmsAgent = buildPortalTlsAgent(true);
   return _sharedSrmsAgent;
+}
+
+function getFreshPortalTlsAgent(): https.Agent {
+  if (_freshSrmsAgent) return _freshSrmsAgent;
+  _freshSrmsAgent = buildPortalTlsAgent(false);
+  return _freshSrmsAgent;
+}
+
+function isSocketResetError(err: any, req?: { reusedSocket?: boolean }): boolean {
+  const msg = String(err?.message || '');
+  const isReset = err?.code === 'ECONNRESET' || /socket hang up/i.test(msg);
+  if (!isReset) return false;
+  return Boolean(req?.reusedSocket || err?.code === 'ECONNRESET');
 }
 
 export function isSrmsTenant(tenantSlug?: string | null): boolean {
@@ -67,52 +87,111 @@ export async function srmsPost(
   const urlObj = new URL(fullUrl);
   const postData = JSON.stringify(payload);
 
-  return new Promise((resolve, reject) => {
-    const headers: Record<string, string | number> = {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Length': Buffer.byteLength(postData),
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
-    };
-    if (cookieHeader) {
-      headers['Cookie'] = cookieHeader;
-      headers['X-Requested-With'] = 'XMLHttpRequest';
-    }
+  const attemptRequest = (useFreshSocket: boolean): Promise<any> =>
+    new Promise((resolve, reject) => {
+      const headers: Record<string, string | number> = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(postData),
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
+      };
+      if (cookieHeader) {
+        headers['Cookie'] = cookieHeader;
+        headers['X-Requested-With'] = 'XMLHttpRequest';
+      }
 
-    const req = https.request(
-      {
+      const req = https.request(
+        {
+          hostname: urlObj.hostname,
+          port: 443,
+          path: urlObj.pathname + urlObj.search,
+          method: 'POST',
+          agent: useFreshSocket ? getFreshPortalTlsAgent() : getPortalTlsAgent(),
+          headers,
+          timeout: timeoutMs,
+        },
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(data));
+            } catch {
+              resolve(data);
+            }
+          });
+        },
+      );
+
+      req.on('error', (err) => {
+        if (!useFreshSocket && isSocketResetError(err, req)) {
+          attemptRequest(true).then(resolve, reject);
+          return;
+        }
+        reject(err);
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('SRMS Portal request timed out'));
+      });
+
+      req.write(postData);
+      req.end();
+    });
+
+  return attemptRequest(false);
+}
+
+export async function srmsFetch(url: string, init: RequestInit = {}, timeoutMs = 20000): Promise<Response> {
+  const urlObj = new URL(url);
+  const postData = (init.body as string) || '';
+  const method = (init.method || 'POST').toUpperCase();
+
+  const attemptRequest = (useFreshSocket: boolean): Promise<Response> =>
+    new Promise<Response>((resolve, reject) => {
+      const options: https.RequestOptions = {
         hostname: urlObj.hostname,
         port: 443,
         path: urlObj.pathname + urlObj.search,
-        method: 'POST',
-        agent: getPortalTlsAgent(),
-        headers,
+        method,
+        agent: useFreshSocket ? getFreshPortalTlsAgent() : getPortalTlsAgent(),
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(postData),
+          ...((init.headers as Record<string, string>) || {}),
+        },
         timeout: timeoutMs,
-      },
-      (res) => {
+      };
+      const req = https.request(options, (res) => {
         let data = '';
-        res.on('data', (chunk) => {
-          data += chunk;
-        });
+        res.on('data', (chunk) => (data += chunk));
         res.on('end', () => {
-          try {
-            resolve(JSON.parse(data));
-          } catch {
-            resolve(data);
-          }
+          resolve(
+            new Response(data, {
+              status: res.statusCode || 200,
+              headers: res.headers as any,
+            }),
+          );
         });
-      },
-    );
-
-    req.on('error', (err) => reject(err));
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('SRMS Portal request timed out'));
+      });
+      req.on('error', (err) => {
+        if (!useFreshSocket && isSocketResetError(err, req)) {
+          attemptRequest(true).then(resolve, reject);
+          return;
+        }
+        reject(err);
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('SRMS request timed out'));
+      });
+      if (postData) req.write(postData);
+      req.end();
     });
 
-    req.write(postData);
-    req.end();
-  });
+  return attemptRequest(false);
 }
 
 export async function srmsPostDirect(
@@ -175,43 +254,52 @@ export function safeParseSrmsArray(raw: string): any[] {
 }
 
 export function srmsGetJson(urlStr: string, timeoutMs = 10000): Promise<any[]> {
-  return new Promise((resolve) => {
-    try {
-      const urlObj = new URL(urlStr);
-      const req = https.request(
-        {
-          hostname: urlObj.hostname,
-          port: 443,
-          path: urlObj.pathname + urlObj.search,
-          method: 'GET',
-          agent: getPortalTlsAgent(),
-          headers: {
-            Accept: 'application/json, text/javascript, */*; q=0.01',
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
+  const attemptGet = (useFreshSocket: boolean): Promise<any[]> =>
+    new Promise((resolve) => {
+      try {
+        const urlObj = new URL(urlStr);
+        const req = https.request(
+          {
+            hostname: urlObj.hostname,
+            port: 443,
+            path: urlObj.pathname + urlObj.search,
+            method: 'GET',
+            agent: useFreshSocket ? getFreshPortalTlsAgent() : getPortalTlsAgent(),
+            headers: {
+              Accept: 'application/json, text/javascript, */*; q=0.01',
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)',
+            },
+            timeout: timeoutMs,
           },
-          timeout: timeoutMs,
-        },
-        (res) => {
-          let data = '';
-          res.on('data', (chunk) => {
-            data += chunk;
-          });
-          res.on('end', () => {
-            resolve(safeParseSrmsArray(data));
-          });
-        },
-      );
-      req.on('error', () => resolve([]));
-      req.on('timeout', () => {
-        req.destroy();
+          (res) => {
+            let data = '';
+            res.on('data', (chunk) => {
+              data += chunk;
+            });
+            res.on('end', () => {
+              resolve(safeParseSrmsArray(data));
+            });
+          },
+        );
+        req.on('error', (err) => {
+          if (!useFreshSocket && isSocketResetError(err, req)) {
+            attemptGet(true).then(resolve);
+            return;
+          }
+          resolve([]);
+        });
+        req.on('timeout', () => {
+          req.destroy();
+          resolve([]);
+        });
+        req.end();
+      } catch {
         resolve([]);
-      });
-      req.end();
-    } catch {
-      resolve([]);
-    }
-  });
+      }
+    });
+
+  return attemptGet(false);
 }
 
 const _loadSubjectCache = new Map<string, { timestamp: number; data: any[] }>();

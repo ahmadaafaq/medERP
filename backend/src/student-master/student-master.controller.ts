@@ -110,6 +110,37 @@ export class StudentMasterController {
     return this.studentMasterService.bulkLinkGroup(tenantSlug, dto);
   }
 
+  @Get('import-template')
+  @ApiOperation({ summary: 'Download styled Excel (.xlsx) student import template with active cascading cohort codes' })
+  async downloadImportTemplate(
+    @TenantSlug() tenantSlug: string,
+    @Res() res: Response,
+    @Query('tenant') queryTenant?: string,
+    @Query('collegeCode') collegeCode?: string,
+    @Query('collegeName') collegeName?: string,
+    @Query('courseCode') courseCode?: string,
+    @Query('courseName') courseName?: string,
+    @Query('branchCode') branchCode?: string,
+    @Query('branchName') branchName?: string,
+    @Query('batchCode') batchCode?: string,
+    @Query('batchName') batchName?: string,
+  ) {
+    const effectiveTenant = queryTenant || tenantSlug;
+    const { buffer, filename } = await this.studentMasterService.generateImportTemplate(effectiveTenant, {
+      collegeCode,
+      collegeName,
+      courseCode,
+      courseName,
+      branchCode,
+      branchName,
+      batchCode,
+      batchName,
+    });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(buffer);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get student details by ID' })
   async getStudent(
@@ -127,6 +158,18 @@ export class StudentMasterController {
     @Body() dto: CreateStudentDto,
   ) {
     return this.studentMasterService.createStudent(tenantSlug, dto);
+  }
+
+  @Put(':id/photo')
+  @ApiOperation({ summary: 'Update only student profile photo URL/base64' })
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
+  async updateStudentPhoto(
+    @TenantSlug() tenantSlug: string,
+    @Param('id') id: string,
+    @Body('photoUrl') photoUrl: string,
+    @Query('tenant') queryTenant?: string,
+  ) {
+    return this.studentMasterService.updateStudentPhoto(queryTenant || tenantSlug, id, photoUrl);
   }
 
   @Put(':id')
@@ -149,26 +192,26 @@ export class StudentMasterController {
     return this.studentMasterService.syncLiveStudents(tenantSlug, students || []);
   }
 
-  @Get('import-template')
-  @ApiOperation({ summary: 'Download dynamic Excel (.xlsx) student import template with tenant-scoped courses & branches' })
-  async downloadImportTemplate(
+  @Post('excel-preview')
+  @ApiOperation({ summary: 'Parse uploaded Excel (.xlsx/.xls/.csv) student sheet for live preview grid' })
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
+  async previewExcelStudents(
     @TenantSlug() tenantSlug: string,
-    @Res() res: Response,
+    @Body() body: any,
+    @Query('tenant') queryTenant?: string,
   ) {
-    const buffer = await this.studentMasterService.generateImportTemplate(tenantSlug);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename=student_import_template_${tenantSlug || 'college'}.xlsx`);
-    return res.send(buffer);
+    return this.studentMasterService.previewImportSpreadsheet(queryTenant || tenantSlug, body);
   }
 
   @Post('bulk')
-  @ApiOperation({ summary: 'Bulk create/import student records from Excel/CSV' })
+  @ApiOperation({ summary: 'Bulk create/import student records from Excel' })
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.COLLEGE_ADMIN)
   async bulkCreateStudents(
     @TenantSlug() tenantSlug: string,
     @Body() dto: BulkCreateStudentsDto,
+    @Query('tenant') queryTenant?: string,
   ) {
-    return this.studentMasterService.bulkCreateStudents(tenantSlug, dto);
+    return this.studentMasterService.bulkCreateStudents(queryTenant || tenantSlug, dto);
   }
 
   @Post('bulk-delete')

@@ -13,6 +13,7 @@ import { UserRole } from '../common/enums/role.enum';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import {
   resolvePrimaryRegNo,
+  resolveStudentRollNo,
   detectExcelBaseColumns,
   createCohortStudentResolver,
   cleanSubjectAddInfo,
@@ -3253,13 +3254,14 @@ export class AttendanceService {
       const totalAtt = totalLh > 0 ? Number(((totalLa / totalLh) * 100).toFixed(1)) : null;
 
       const regVal = resolvePrimaryRegNo(st);
+      const rollVal = resolveStudentRollNo(st);
       return {
         sl_no: idx + 1,
         id: st.id,
         reg_no: regVal,
-        roll_no: regVal,
+        roll_no: rollVal,
         registration_no: st.registration_no || regVal,
-        university_roll_no: st.rollno || '',
+        university_roll_no: rollVal,
         student_name: st.name || 'Student',
         colg_cd: colgCd,
         course_cd: courseCd || st.course_cd || '',
@@ -3301,10 +3303,10 @@ export class AttendanceService {
     const wb = new ExcelJS.Workbook();
     const sheetTitle = `Attendance_${codes.course_cd || 'Sheet'}`.slice(0, 31);
     const ws = wb.addWorksheet(sheetTitle, {
-      views: [{ state: 'frozen', xSplit: 3, ySplit: 2 }],
+      views: [{ state: 'frozen', xSplit: 4, ySplit: 2 }],
     });
 
-    const baseHeaders = ['sl_no', 'reg_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['sl_no', 'reg_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
     const headerBorder: Partial<ExcelJS.Borders> = {
       top: { style: 'thin', color: { argb: 'FFFFFFFF' } },
@@ -3384,10 +3386,17 @@ export class AttendanceService {
       const isEven = rowIdx % 2 === 1;
       const rowBg = isEven ? 'FFF8FAFC' : 'FFFFFFFF';
 
-      const regVal = st.reg_no || st.registration_no || st.roll_no || '';
+      const regVal = st.reg_no || st.registration_no || '';
+      const rollVal =
+        st.university_roll_no !== undefined
+          ? st.university_roll_no
+          : st.roll_no && st.roll_no !== regVal
+            ? st.roll_no
+            : '';
       const vals = [
         st.sl_no,
         regVal,
+        rollVal,
         st.student_name,
         st.colg_cd,
         st.course_cd,
@@ -3398,11 +3407,12 @@ export class AttendanceService {
       ];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
-        c.value = cIdx === 1 ? String(v ?? '') : v;
-        if (cIdx === 1) c.numFmt = '@';
+        const isIdCol = cIdx === 1 || cIdx === 2;
+        c.value = isIdCol ? String(v ?? '') : v;
+        if (isIdCol) c.numFmt = '@';
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
-        c.font = { name: 'Calibri', size: 10, bold: cIdx === 1 || cIdx === 2, color: { argb: 'FF1E293B' } };
-        c.alignment = { horizontal: cIdx === 2 ? 'left' : 'center', vertical: 'middle' };
+        c.font = { name: 'Calibri', size: 10, bold: cIdx >= 1 && cIdx <= 3, color: { argb: 'FF1E293B' } };
+        c.alignment = { horizontal: cIdx === 3 ? 'left' : 'center', vertical: 'middle' };
         c.border = cellBorder;
       });
 
@@ -3420,7 +3430,7 @@ export class AttendanceService {
     });
 
     // Column widths
-    const baseWidths = [7, 16, 26, 11, 14, 14, 10, 9, 9];
+    const baseWidths = [7, 16, 18, 26, 11, 14, 14, 10, 9, 9];
     baseWidths.forEach((w, idx) => {
       ws.getColumn(idx + 1).width = w;
     });
@@ -3475,10 +3485,17 @@ export class AttendanceService {
     }
 
     if (subjectCols.length === 0) {
-      throw new BadRequestException('No subject columns found starting from column J (index 9). Please use the downloaded Excel format.');
+      const startLetter = String.fromCharCode(65 + cols.subjectStartCol);
+      throw new BadRequestException(`No subject columns found starting from column ${startLetter} (index ${cols.subjectStartCol}). Please use the downloaded Excel format.`);
     }
 
-    const dataRows = rows.slice(2).filter(r => r && (String(r[cols.regCol] || '').trim() || String(r[cols.nameCol] || '').trim()));
+    const dataRows = rows.slice(2).filter(
+      r =>
+        r &&
+        (String(r[cols.regCol] || '').trim() ||
+          (cols.rollCol >= 0 && String(r[cols.rollCol] || '').trim()) ||
+          String(r[cols.nameCol] || '').trim()),
+    );
     if (dataRows.length === 0) {
       throw new BadRequestException('No student rows found in Excel file.');
     }
@@ -3598,17 +3615,19 @@ export class AttendanceService {
 
       for (const r of dataRows) {
         const regStr = String(r[cols.regCol] ?? '').trim();
+        const rollStr = cols.rollCol >= 0 ? String(r[cols.rollCol] ?? '').trim() : '';
         const nameStr = String(r[cols.nameCol] ?? '').trim();
         const lhVal = parseInt(String(r[subjCol.lhCol] ?? '').trim(), 10);
         const laVal = parseInt(String(r[subjCol.laCol] ?? '').trim(), 10);
 
         if (isNaN(lhVal) || lhVal <= 0) continue;
 
-        const st = studentResolver.resolve(regStr, nameStr);
+        const st = studentResolver.resolve(regStr, nameStr, rollStr);
 
         if (!st) {
-          if (regStr && !unmatchedRegNos.includes(regStr)) {
-            unmatchedRegNos.push(regStr);
+          const errId = regStr || rollStr;
+          if (errId && !unmatchedRegNos.includes(errId)) {
+            unmatchedRegNos.push(errId);
           }
           continue;
         }

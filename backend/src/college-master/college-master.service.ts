@@ -3,8 +3,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import * as https from 'https';
-import { getPortalTlsAgent } from '../srms/srms-http.client';
+import { srmsFetch } from '../srms/srms-http.client';
 import * as bcrypt from 'bcrypt';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import {
@@ -72,45 +71,7 @@ const FALLBACK_SRMS_COLLEGES = [
   { colg_cd: '14', colg_name: 'SRMS CRICKET ACADEMY' },
 ];
 
-/**
- * Uses standard TLS verification via getPortalTlsAgent() (supports optional PORTAL_CA_CERT_PATH).
- */
-async function srmsFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    const urlObj = new URL(url);
-    const postData = (init.body as string) || '';
-    const options: https.RequestOptions = {
-      hostname: urlObj.hostname,
-      port: 443,
-      path: urlObj.pathname + urlObj.search,
-      method: (init.method || 'POST').toUpperCase(),
-      agent: getPortalTlsAgent(),
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData),
-        ...((init.headers as Record<string, string>) || {}),
-      },
-      timeout: 20000,
-    };
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () => {
-        resolve(new Response(data, {
-          status: res.statusCode || 200,
-          headers: res.headers as any,
-        }));
-      });
-    });
-    req.on('error', reject);
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('SRMS request timed out'));
-    });
-    if (postData) req.write(postData);
-    req.end();
-  });
-}
+// Uses shared resilient srmsFetch() imported from ../srms/srms-http.client
 
 function parseDotNetDate(dateStr: any): string | null {
   if (!dateStr) return null;
@@ -242,17 +203,72 @@ function generateCollegeSlug(colgCd: string, colgName: string): string {
 @Injectable()
 export class CollegeMasterService implements OnApplicationBootstrap {
   private readonly logger = new Logger(CollegeMasterService.name);
+  private static readonly inFlightCollegeSeed = new Map<string, Promise<void>>();
+  private static readonly verifiedCourseNumericType = new Set<string>();
 
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
     private readonly tenantSchemaService: TenantSchemaService,
   ) {}
 
+  private async ensureCourseSchemaReady(schema: string, academicSystem = 'semester'): Promise<void> {
+    await this.tenantSchemaService.ensureTableAndColumns(
+      schema,
+      'courses',
+      [
+        { name: 'academic_system', ddl: `academic_system VARCHAR(50) DEFAULT '${academicSystem === 'professional' ? 'professional' : 'semester'}'` },
+        { name: 'course_cd', ddl: 'course_cd VARCHAR(50)' },
+        { name: 'course_type', ddl: 'course_type VARCHAR(50)' },
+      ],
+      `CREATE TABLE IF NOT EXISTS "${schema}".courses (
+        id                 UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+        code               VARCHAR(50) UNIQUE NOT NULL,
+        name               VARCHAR(200) NOT NULL,
+        degree_level       VARCHAR(50) DEFAULT 'UG',
+        duration_years     NUMERIC(4,1) DEFAULT 4.0,
+        professional_phase VARCHAR(100) DEFAULT 'Semester 1 (1st Year)',
+        academic_system    VARCHAR(50) DEFAULT 'semester',
+        course_cd          VARCHAR(50),
+        course_type        VARCHAR(50),
+        is_active          BOOLEAN     DEFAULT true,
+        created_at         TIMESTAMPTZ DEFAULT NOW()
+      )`,
+    );
+
+    if (!CollegeMasterService.verifiedCourseNumericType.has(schema)) {
+      const colInfo = await this.ds
+        .query(
+          `SELECT data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'courses' AND column_name = 'duration_years' LIMIT 1`,
+          [schema],
+        )
+        .catch(() => []);
+      if (colInfo.length > 0 && colInfo[0].data_type !== 'numeric') {
+        await this.ds
+          .query(
+            `ALTER TABLE "${schema}".courses ALTER COLUMN duration_years TYPE NUMERIC(4,1) USING NULLIF(regexp_replace(duration_years::text, '[^0-9.]', '', 'g'), '')::numeric(4,1);`,
+          )
+          .catch(() => {});
+      }
+      CollegeMasterService.verifiedCourseNumericType.add(schema);
+    }
+  }
+
+  private async ensureSectionColumns(slug: string): Promise<void> {
+    const schema = `tenant_${slug}`;
+    await this.tenantSchemaService.ensureTableAndColumns(schema, 'sections', [
+      { name: 'college_id', ddl: 'college_id UUID' },
+      { name: 'course_id', ddl: 'course_id UUID' },
+      { name: 'department_id', ddl: 'department_id UUID' },
+      { name: 'phase_id', ddl: 'phase_id UUID' },
+      { name: 'semester', ddl: 'semester VARCHAR(50)' },
+    ]);
+  }
+
   async onApplicationBootstrap() {
-    // Only perform initial external sync if colleges table is empty
+    // Only perform initial external sync if public.tenants query succeeds AND is genuinely empty
     setTimeout(async () => {
       try {
-        const count = await this.ds.query(`SELECT COUNT(*) FROM public.tenants WHERE code IS NOT NULL AND code != ''`).catch(() => [{ count: 0 }]);
+        const count = await this.ds.query(`SELECT COUNT(*)::int AS count FROM public.tenants WHERE code IS NOT NULL AND code != ''`);
         if (Number(count[0]?.count || 0) === 0) {
           await this.syncExternalColleges();
           await this.syncExternalCourses();
@@ -337,45 +353,61 @@ export class CollegeMasterService implements OnApplicationBootstrap {
   }
 
   async seedSrmsCollegesForTenant(schema: string, tenantId?: string): Promise<void> {
-    for (const c of FALLBACK_SRMS_COLLEGES) {
-      const cd = String(c.colg_cd).trim();
-      const name = String(c.colg_name).trim();
-      const slug = generateCollegeSlug(cd, name);
-      const domain = slug === 'srms-ims' ? 'srms.mederp.app' : `${slug}.mederp.app`;
-
-      const existing = await this.ds.query(
-        `SELECT id FROM "${schema}".colleges WHERE code = $1 OR colg_cd = $1 OR slug = $2 LIMIT 1`,
-        [cd, slug],
-      ).catch(() => []);
-
-      if (existing.length === 0) {
-        await this.ds.query(
-          `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active)
-           VALUES ($1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true)`,
-          [tenantId || null, cd, name, slug, domain],
-        ).catch(() => {});
-      }
+    const flightKey = `srms:${schema}`;
+    if (CollegeMasterService.inFlightCollegeSeed.has(flightKey)) {
+      return await CollegeMasterService.inFlightCollegeSeed.get(flightKey);
     }
+    const promise = (async () => {
+      try {
+        for (const c of FALLBACK_SRMS_COLLEGES) {
+          const cd = String(c.colg_cd).trim();
+          const name = String(c.colg_name).trim();
+          const slug = generateCollegeSlug(cd, name);
+          const domain = slug === 'srms-ims' ? 'srms.mederp.app' : `${slug}.mederp.app`;
+
+          await this.ds.query(
+            `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active)
+             SELECT $1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true
+             WHERE NOT EXISTS (
+               SELECT 1 FROM "${schema}".colleges WHERE code = $2 OR colg_cd = $2 OR slug = $4
+             )`,
+            [tenantId || null, cd, name, slug, domain],
+          );
+        }
+      } finally {
+        CollegeMasterService.inFlightCollegeSeed.delete(flightKey);
+      }
+    })();
+    CollegeMasterService.inFlightCollegeSeed.set(flightKey, promise);
+    return await promise;
   }
 
   async seedNonSrmsCollegeForTenant(schema: string, ctx: ResolvedTenantContext): Promise<void> {
-    const cd = ctx.tenantCode || ctx.tenantSlug;
-    const name = ctx.tenantName || 'Main Campus';
-    const slug = ctx.tenantSlug;
-    const domain = `${slug}.mederp.app`;
-
-    const existing = await this.ds.query(
-      `SELECT id FROM "${schema}".colleges WHERE code = $1 OR colg_cd = $1 OR slug = $2 LIMIT 1`,
-      [cd, slug],
-    ).catch(() => []);
-
-    if (existing.length === 0) {
-      await this.ds.query(
-        `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active)
-         VALUES ($1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true)`,
-        [ctx.tenantId || null, cd, name, slug, domain],
-      ).catch(() => {});
+    const flightKey = `non-srms:${schema}`;
+    if (CollegeMasterService.inFlightCollegeSeed.has(flightKey)) {
+      return await CollegeMasterService.inFlightCollegeSeed.get(flightKey);
     }
+    const promise = (async () => {
+      try {
+        const cd = ctx.tenantCode || ctx.tenantSlug;
+        const name = ctx.tenantName || 'Main Campus';
+        const slug = ctx.tenantSlug;
+        const domain = `${slug}.mederp.app`;
+
+        await this.ds.query(
+          `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active)
+           SELECT $1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true
+           WHERE NOT EXISTS (
+             SELECT 1 FROM "${schema}".colleges WHERE code = $2 OR colg_cd = $2 OR slug = $4
+           )`,
+          [ctx.tenantId || null, cd, name, slug, domain],
+        );
+      } finally {
+        CollegeMasterService.inFlightCollegeSeed.delete(flightKey);
+      }
+    })();
+    CollegeMasterService.inFlightCollegeSeed.set(flightKey, promise);
+    return await promise;
   }
 
   private async resolveTenantSlug(collegeIdOrSlug?: string): Promise<string> {
@@ -1234,9 +1266,23 @@ export class CollegeMasterService implements OnApplicationBootstrap {
   }
 
   async ensureCollegesTable(schema: string): Promise<void> {
-    await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
-    await this.ds.query(`
-      CREATE TABLE IF NOT EXISTS "${schema}".colleges (
+    await this.tenantSchemaService.ensureTableAndColumns(
+      schema,
+      'colleges',
+      [
+        { name: 'tenant_id', ddl: 'tenant_id UUID' },
+        { name: 'code', ddl: 'code VARCHAR(50)' },
+        { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        { name: 'name', ddl: 'name VARCHAR(255)' },
+        { name: 'slug', ddl: 'slug VARCHAR(100)' },
+        { name: 'domain', ddl: 'domain VARCHAR(255)' },
+        { name: 'plan', ddl: "plan VARCHAR(50) DEFAULT 'enterprise'" },
+        { name: 'primary_color', ddl: "primary_color VARCHAR(50) DEFAULT '#5B4BFF'" },
+        { name: 'logo_url', ddl: 'logo_url TEXT' },
+        { name: 'is_active', ddl: 'is_active BOOLEAN DEFAULT true' },
+        { name: 'updated_at', ddl: 'updated_at TIMESTAMPTZ DEFAULT NOW()' },
+      ],
+      `CREATE TABLE IF NOT EXISTS "${schema}".colleges (
         id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
         tenant_id     UUID,
         code          VARCHAR(50),
@@ -1250,26 +1296,15 @@ export class CollegeMasterService implements OnApplicationBootstrap {
         is_active     BOOLEAN      DEFAULT true,
         created_at    TIMESTAMPTZ  DEFAULT NOW(),
         updated_at    TIMESTAMPTZ  DEFAULT NOW()
-      );
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS tenant_id UUID;
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS code VARCHAR(50);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS name VARCHAR(255);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS slug VARCHAR(100);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS domain VARCHAR(255);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS plan VARCHAR(50) DEFAULT 'enterprise';
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS primary_color VARCHAR(50) DEFAULT '#5B4BFF';
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS logo_url TEXT;
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
-    `).catch(() => {});
+      )`,
+    );
   }
 
   async listColleges(user?: any, tenantIdentifier?: string | null, includeInactive = false): Promise<any[]> {
-    await this.ds.query(`
-      ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS code VARCHAR(50);
-      ALTER TABLE public.tenants ADD COLUMN IF NOT EXISTS logo_url TEXT;
-    `).catch(() => {});
+    await this.tenantSchemaService.ensureTableAndColumns('public', 'tenants', [
+      { name: 'code', ddl: 'code VARCHAR(50)' },
+      { name: 'logo_url', ddl: 'logo_url TEXT' },
+    ]);
     const isSuperAdmin = user && (user.role === UserRole.SUPER_ADMIN || user.role === 'SUPER_ADMIN' || user.role === 'owner');
 
     const effectiveTenant = (user && !isSuperAdmin && (user.tenantId || user.tenantSlug))
@@ -1282,8 +1317,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
         const schema = `tenant_${ctx.tenantSlug}`;
         await this.ensureCollegesTable(schema);
 
-        // Check count
-        const countRes = await this.ds.query(`SELECT COUNT(*)::int as count FROM "${schema}".colleges`).catch(() => [{ count: 0 }]);
+        // Check count without swallowing errors as count=0 (prevents duplicate inserts on transient failures)
+        const countRes = await this.ds.query(`SELECT COUNT(*)::int as count FROM "${schema}".colleges`);
         const rowCount = Number(countRes[0]?.count || 0);
 
         if (rowCount === 0) {
@@ -1299,7 +1334,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
           `SELECT id, code, colg_cd, name, slug, domain, plan, primary_color, logo_url, is_active, tenant_id, created_at
            FROM "${schema}".colleges
            ${activeFilter}
-           ORDER BY CAST(NULLIF(regexp_replace(code, '\\D', '', 'g'), '') AS INTEGER) ASC NULLS LAST, name ASC`
+           ORDER BY (CASE WHEN code ~ '^[0-9]{1,9}$' THEN code::int ELSE NULL END) ASC NULLS LAST, name ASC`
         ).catch(() => []);
 
         let rows = (tenantRows || []).map((r: any) => ({
@@ -1448,8 +1483,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     const schema = `tenant_${ctx.tenantSlug}`;
     await this.ensureCollegesTable(schema);
 
-    // If schema.colleges has 0 rows, seed it first so the target row exists
-    const countRes = await this.ds.query(`SELECT COUNT(*)::int as count FROM "${schema}".colleges`).catch(() => [{ count: 0 }]);
+    // If schema.colleges is genuinely empty, seed it first so the target row exists
+    const countRes = await this.ds.query(`SELECT COUNT(*)::int as count FROM "${schema}".colleges`);
     if (Number(countRes[0]?.count || 0) === 0) {
       if (ctx.isSrms) {
         await this.seedSrmsCollegesForTenant(schema, ctx.tenantId);
@@ -1567,31 +1602,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
 
       const schema = `tenant_${slug}`;
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
-
-      // Ensure courses table exists
-      await this.ds.query(`
-        CREATE TABLE IF NOT EXISTS "${schema}".courses (
-          id                 UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-          code               VARCHAR(50) UNIQUE NOT NULL,
-          name               VARCHAR(200) NOT NULL,
-          degree_level       VARCHAR(50) DEFAULT 'UG',
-          duration_years     NUMERIC(4,1) DEFAULT 4.0,
-          professional_phase VARCHAR(100) DEFAULT 'Semester 1 (1st Year)',
-          academic_system    VARCHAR(50) DEFAULT 'semester',
-          course_cd          VARCHAR(50),
-          course_type        VARCHAR(50),
-          is_active          BOOLEAN     DEFAULT true,
-          created_at         TIMESTAMPTZ DEFAULT NOW()
-        );
-      `).catch(() => {});
-
-      await this.ds.query(`
-        ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS academic_system VARCHAR(50) DEFAULT '${academicSystem}';
-        ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-        ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_type VARCHAR(50);
-        ALTER TABLE "${schema}".courses ALTER COLUMN duration_years TYPE NUMERIC(4,1) USING NULLIF(regexp_replace(duration_years::text, '[^0-9.]', '', 'g'), '')::numeric(4,1);
-      `).catch(() => {});
+      await this.ensureCourseSchemaReady(schema, academicSystem);
 
       // 3. Sequentially query official external API: POST https://myportal.srms.ac.in/SRMSERP/erpadmin/GetCourse
       let externalCourseList: any[] = [];
@@ -1838,12 +1849,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     const phase = dto.professionalPhase || (isIms ? '1st Professional (Phase I)' : 'Semester 1 (1st Year)');
 
     await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-    await this.ds.query(`
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS academic_system VARCHAR(50) DEFAULT '${academicSystem}';
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_type VARCHAR(50);
-      ALTER TABLE "${schema}".courses ALTER COLUMN duration_years TYPE NUMERIC(4,1) USING NULLIF(regexp_replace(duration_years::text, '[^0-9.]', '', 'g'), '')::numeric(4,1);
-    `).catch(() => {});
+    await this.ensureCourseSchemaReady(schema, academicSystem);
 
     const courseCdVal = dto.courseCd || (dto as any).course_cd || dto.code || '1';
     const rows = await this.tenantSchemaService.queryInTenant(
@@ -1868,12 +1874,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       ? Number(rawDuration)
       : null;
 
-    await this.ds.query(`
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS academic_system VARCHAR(50);
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_type VARCHAR(50);
-      ALTER TABLE "${schema}".courses ALTER COLUMN duration_years TYPE NUMERIC(4,1) USING NULLIF(regexp_replace(duration_years::text, '[^0-9.]', '', 'g'), '')::numeric(4,1);
-    `).catch(() => {});
+    await this.ensureCourseSchemaReady(schema, academicSystem || 'semester');
 
     const rows = await this.tenantSchemaService.queryInTenant(
       slug,
@@ -1921,7 +1922,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       );
     } else {
       collegeRows = await this.ds.query(
-        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true ORDER BY CAST(NULLIF(regexp_replace(code, '\\D', '', 'g'), '') AS INTEGER) ASC NULLS LAST, name ASC`,
+        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true AND NOT (code = slug AND slug ~ '^[0-9a-f]{8}-[0-9a-f]{4}-') ORDER BY (CASE WHEN code ~ '^[0-9]{1,9}$' THEN code::int ELSE NULL END) ASC NULLS LAST, name ASC`,
       );
     }
 
@@ -1936,11 +1937,18 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       const schema = `tenant_${slug}`;
 
       await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
-
-      // Ensure batches table exists with all required columns
-      await this.ds.query(`
-        CREATE TABLE IF NOT EXISTS "${schema}".batches (
+      await this.tenantSchemaService.ensureTableAndColumns(
+        schema,
+        'batches',
+        [
+          { name: 'batch_cd', ddl: 'batch_cd VARCHAR(50)' },
+          { name: 'course_cd', ddl: 'course_cd VARCHAR(50)' },
+          { name: 'course_name', ddl: 'course_name VARCHAR(200)' },
+          { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+          { name: 'curr_bat_cd', ddl: 'curr_bat_cd VARCHAR(50)' },
+          { name: 'name', ddl: 'name VARCHAR(200)' },
+        ],
+        `CREATE TABLE IF NOT EXISTS "${schema}".batches (
           id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
           code           VARCHAR(50) NOT NULL,
           name           VARCHAR(200),
@@ -1955,17 +1963,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
           curr_bat_cd    VARCHAR(50),
           is_active      BOOLEAN     DEFAULT true,
           created_at     TIMESTAMPTZ DEFAULT NOW()
-        );
-      `).catch(() => {});
-
-      await this.ds.query(`
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS batch_cd VARCHAR(50);
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS curr_bat_cd VARCHAR(50);
-        ALTER TABLE "${schema}".batches ADD COLUMN IF NOT EXISTS name VARCHAR(200);
-      `).catch(() => {});
+        )`,
+      );
 
       // 2. Fetch courses for this college
       let courseCds: Array<{ course_cd: string; course_name: string }> = [];
@@ -2031,10 +2030,12 @@ export class CollegeMasterService implements OnApplicationBootstrap {
 
             const existing = await this.ds.query(
               `SELECT id FROM "${schema}".batches
-               WHERE (batch_cd = $1 AND course_cd = $2)
-                  OR (code = $3 AND course_cd = $2)
+               WHERE COALESCE(course_cd, '') = $2
+                 AND (COALESCE(colg_cd, $4) = $4 OR colg_cd IS NULL)
+                 AND (batch_cd = $1 OR code = $3)
+               ORDER BY created_at ASC NULLS LAST
                LIMIT 1`,
-              [batchCd, courseCd, numericCode],
+              [batchCd, courseCd, numericCode, cd],
             ).catch(() => []);
 
             if (existing && existing.length > 0) {
@@ -2078,11 +2079,31 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     return syncedBatches;
   }
 
+  private deduplicateBatchRows(rows: any[], courseScoped = false): any[] {
+    const seen = new Set<string>();
+    const result: any[] = [];
+    for (const r of rows) {
+      if (!r) continue;
+      const colKey = String(r.college_slug || r.college_id || r.colg_cd || '').trim().toLowerCase();
+      const crsKey = courseScoped
+        ? ''
+        : String(r.course_cd || r.course_code || '').trim().toLowerCase();
+      const batKey = String(r.batch_cd || r.code || r.year || r.id || '').trim().toLowerCase();
+      const yearKey = String(r.year || '').trim();
+      const key = `${colKey}::${crsKey}::${batKey}::${yearKey}`;
+      if (!batKey || seen.has(key)) continue;
+      seen.add(key);
+      result.push(r);
+    }
+    return result;
+  }
+
   async listBatches(tenantSlug?: string, courseCd?: string, user?: any, branchCd?: string, departmentId?: string): Promise<any[]> {
     if (user && user.role && user.role !== UserRole.SUPER_ADMIN && user.tenantSlug) {
       tenantSlug = user.tenantSlug;
     }
     const colleges = await this.listColleges(user);
+    const isCourseScoped = Boolean(courseCd && courseCd !== 'all');
 
     if (tenantSlug && tenantSlug !== 'all') {
       const slug = await this.resolveTenantSlug(tenantSlug);
@@ -2095,15 +2116,22 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       try {
         await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
         let querySql = `
-          SELECT b.*, COALESCE(c.name, 'Course ' || b.course_cd) AS course_name,
+          SELECT DISTINCT ON (b.id)
+                 b.*,
+                 COALESCE(c.name, NULLIF(b.course_name, ''), 'Course ' || b.course_cd) AS course_name,
                  b.course_cd AS course_code
           FROM batches b
-          LEFT JOIN courses c ON c.course_cd::text = b.course_cd::text OR c.code::text = b.course_cd::text
+          LEFT JOIN LATERAL (
+            SELECT name, code, course_cd FROM courses c
+            WHERE c.course_cd::text = b.course_cd::text OR c.code::text = b.course_cd::text
+            ORDER BY COALESCE(c.is_active, true) DESC, (CASE WHEN c.course_cd::text = b.course_cd::text THEN 0 ELSE 1 END) ASC
+            LIMIT 1
+          ) c ON true
         `;
         const queryParams: any[] = [];
         const whereClauses: string[] = [];
 
-        if (courseCd && courseCd !== 'all') {
+        if (isCourseScoped) {
           queryParams.push(courseCd);
           whereClauses.push(`(b.course_cd::text = $${queryParams.length}::text OR c.code::text = $${queryParams.length}::text OR c.course_cd::text = $${queryParams.length}::text)`);
         }
@@ -2135,7 +2163,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
         if (whereClauses.length > 0) {
           querySql += ` WHERE ` + whereClauses.join(' AND ');
         }
-        querySql += ` ORDER BY b.year DESC, b.code ASC`;
+        querySql = `SELECT * FROM (${querySql}) _dedup_batches ORDER BY year DESC, code ASC`;
 
         let rows = await this.tenantSchemaService.queryInTenant(
           slug,
@@ -2153,13 +2181,16 @@ export class CollegeMasterService implements OnApplicationBootstrap {
           ).catch(() => []);
         }
 
-        return rows.map((r: any) => ({
-          ...r,
-          college_id: collegeId,
-          college_name: collegeName,
-          college_code: collegeCode,
-          college_slug: slug,
-        }));
+        return this.deduplicateBatchRows(
+          rows.map((r: any) => ({
+            ...r,
+            college_id: collegeId,
+            college_name: collegeName,
+            college_code: collegeCode,
+            college_slug: slug,
+          })),
+          isCourseScoped,
+        );
       } catch (err: any) {
         this.logger.warn(`Failed to list batches for ${slug}: ${err?.message}`);
         return [];
@@ -2171,17 +2202,24 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     for (const col of colleges) {
       try {
         let querySql = `
-          SELECT b.*, COALESCE(c.name, 'Course ' || b.course_cd) AS course_name,
+          SELECT DISTINCT ON (b.id)
+                 b.*,
+                 COALESCE(c.name, NULLIF(b.course_name, ''), 'Course ' || b.course_cd) AS course_name,
                  b.course_cd AS course_code
           FROM batches b
-          LEFT JOIN courses c ON c.course_cd::text = b.course_cd::text OR c.code::text = b.course_cd::text
+          LEFT JOIN LATERAL (
+            SELECT name, code, course_cd FROM courses c
+            WHERE c.course_cd::text = b.course_cd::text OR c.code::text = b.course_cd::text
+            ORDER BY COALESCE(c.is_active, true) DESC, (CASE WHEN c.course_cd::text = b.course_cd::text THEN 0 ELSE 1 END) ASC
+            LIMIT 1
+          ) c ON true
         `;
         const queryParams: any[] = [];
-        if (courseCd && courseCd !== 'all') {
+        if (isCourseScoped) {
           queryParams.push(courseCd);
           querySql += ` WHERE (b.course_cd::text = $1::text OR c.code::text = $1::text OR c.course_cd::text = $1::text)`;
         }
-        querySql += ` ORDER BY b.year DESC, b.code ASC`;
+        querySql = `SELECT * FROM (${querySql}) _dedup_batches ORDER BY year DESC, code ASC`;
 
         const rows = await this.tenantSchemaService.queryInTenant(
           col.slug,
@@ -2200,7 +2238,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
         );
       } catch (err) {}
     }
-    return allBatches;
+    return this.deduplicateBatchRows(allBatches, isCourseScoped);
   }
 
   async createBatch(dto: CreateBatchDto, tenantSlug?: string) {
@@ -2279,7 +2317,7 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       );
     } else {
       collegeRows = await this.ds.query(
-        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true ORDER BY CAST(NULLIF(regexp_replace(code, '\\D', '', 'g'), '') AS INTEGER) ASC NULLS LAST, name ASC`,
+        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true AND NOT (code = slug AND slug ~ '^[0-9a-f]{8}-[0-9a-f]{4}-') ORDER BY (CASE WHEN code ~ '^[0-9]{1,9}$' THEN code::int ELSE NULL END) ASC NULLS LAST, name ASC`,
       );
     }
 
@@ -2295,11 +2333,16 @@ export class CollegeMasterService implements OnApplicationBootstrap {
       const schema = `tenant_${slug}`;
 
       await this.tenantSchemaService.provisionSchema(slug).catch(() => {});
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => {});
-
-      // Ensure departments table exists with all required columns
-      await this.ds.query(`
-        CREATE TABLE IF NOT EXISTS "${schema}".departments (
+      await this.tenantSchemaService.ensureTableAndColumns(
+        schema,
+        'departments',
+        [
+          { name: 'branch_cd', ddl: 'branch_cd VARCHAR(50)' },
+          { name: 'course_cd', ddl: 'course_cd VARCHAR(50)' },
+          { name: 'course_name', ddl: 'course_name VARCHAR(200)' },
+          { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        ],
+        `CREATE TABLE IF NOT EXISTS "${schema}".departments (
           id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
           code         VARCHAR(50) NOT NULL,
           name         VARCHAR(200) NOT NULL,
@@ -2311,15 +2354,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
           hod_user_id  UUID,
           is_active    BOOLEAN     DEFAULT true,
           created_at   TIMESTAMPTZ DEFAULT NOW()
-        );
-      `).catch(() => {});
-
-      await this.ds.query(`
-        ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
-        ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-        ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
-        ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      `).catch(() => {});
+        )`,
+      );
 
       // 2. Fetch courses for this college
       let courseCds: Array<{ course_cd: string; course_name: string }> = [];
@@ -2756,17 +2792,13 @@ export class CollegeMasterService implements OnApplicationBootstrap {
   }
 
   // ─── 6. PROFESSIONAL PHASES / ACADEMIC YEAR ───────────────────────────────
-  private async ensureProperPhasesForSchema(schema: string, slug: string) {
-    try {
-      await this.ds.query(`
-        ALTER TABLE "${schema}".professional_phases ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);
-        ALTER TABLE "${schema}".professional_phases ADD COLUMN IF NOT EXISTS branch_id VARCHAR(50);
-        ALTER TABLE "${schema}".professional_phases ADD COLUMN IF NOT EXISTS branch_name VARCHAR(200);
-        ALTER TABLE "${schema}".professional_phases ADD COLUMN IF NOT EXISTS academic_year INT DEFAULT 1;
-      `).catch(() => {});
-    } catch (err: any) {
-      // Schema may not have table yet
-    }
+  private async ensureProperPhasesForSchema(schema: string, _slug: string) {
+    await this.tenantSchemaService.ensureTableAndColumns(schema, 'professional_phases', [
+      { name: 'branch_cd', ddl: 'branch_cd VARCHAR(50)' },
+      { name: 'branch_id', ddl: 'branch_id VARCHAR(50)' },
+      { name: 'branch_name', ddl: 'branch_name VARCHAR(200)' },
+      { name: 'academic_year', ddl: 'academic_year INT DEFAULT 1' },
+    ]);
   }
 
   async listProfessionals(tenantSlug?: string, user?: any) {
@@ -2933,14 +2965,15 @@ export class CollegeMasterService implements OnApplicationBootstrap {
   }
 
   private async ensureGroupTableColumns(slug: string) {
-    await this.tenantSchemaService.queryInTenant(
-      slug,
-      `ALTER TABLE groups_master ADD COLUMN IF NOT EXISTS group_type VARCHAR(50) DEFAULT 'PRACTICAL';
-       ALTER TABLE groups_master ADD COLUMN IF NOT EXISTS subject_id UUID;
-       ALTER TABLE groups_master ADD COLUMN IF NOT EXISTS phase_id UUID;
-       ALTER TABLE groups_master ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
-       ALTER TABLE groups_master ADD COLUMN IF NOT EXISTS section_id UUID;`,
-    ).catch(() => {});
+    const resolved = this.tenantSchemaService.resolveTenantSlug(slug);
+    if (!resolved) return;
+    await this.tenantSchemaService.ensureTableAndColumns(`tenant_${resolved}`, 'groups_master', [
+      { name: 'group_type', ddl: "group_type VARCHAR(50) DEFAULT 'PRACTICAL'" },
+      { name: 'subject_id', ddl: 'subject_id UUID' },
+      { name: 'phase_id', ddl: 'phase_id UUID' },
+      { name: 'semester', ddl: 'semester VARCHAR(50)' },
+      { name: 'section_id', ddl: 'section_id UUID' },
+    ]);
   }
 
   async listGroups(
@@ -3925,15 +3958,21 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     const slug = ctx.tenantSlug;
     const schema = `tenant_${slug}`;
 
-    await this.ds.query(`
-      ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      ALTER TABLE "${schema}".courses ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);
-      ALTER TABLE "${schema}".faculty ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      ALTER TABLE "${schema}".faculty ADD COLUMN IF NOT EXISTS college_id VARCHAR(100);
-      ALTER TABLE "${schema}".faculty ADD COLUMN IF NOT EXISTS college_code VARCHAR(50);
-    `).catch(() => {});
+    await Promise.all([
+      this.tenantSchemaService.ensureTableAndColumns(schema, 'departments', [
+        { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        { name: 'course_name', ddl: 'course_name VARCHAR(200)' },
+      ]),
+      this.tenantSchemaService.ensureTableAndColumns(schema, 'courses', [
+        { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        { name: 'course_cd', ddl: 'course_cd VARCHAR(50)' },
+      ]),
+      this.tenantSchemaService.ensureTableAndColumns(schema, 'faculty', [
+        { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        { name: 'college_id', ddl: 'college_id VARCHAR(100)' },
+        { name: 'college_code', ddl: 'college_code VARCHAR(50)' },
+      ]),
+    ]);
 
     // 0. Fetch Colleges available for this tenant / user
     const colleges = await this.listColleges(user, slug).catch(() => []);
@@ -4163,15 +4202,8 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     const collegeName = targetCollege?.name || '';
     const collegeCode = targetCollege?.code || (slug === 'srms-cet-bareilly' ? '1' : slug === 'srms-ims' ? '11' : '');
 
-    // Ensure schema columns exist dynamically
-    await this.tenantSchemaService.queryInTenant(
-      slug,
-      `ALTER TABLE sections ADD COLUMN IF NOT EXISTS college_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS course_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS department_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS phase_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS semester VARCHAR(50);`,
-    ).catch(() => {});
+    // Ensure schema columns exist dynamically (catalog-checked, zero redundant ALTER locks)
+    await this.ensureSectionColumns(slug);
 
     let resolvedCourse: { id: string; code?: string; course_cd?: string } | null = null;
     if (courseId) {
@@ -4360,15 +4392,11 @@ export class CollegeMasterService implements OnApplicationBootstrap {
     const validPhaseId = this.isUUID(dto.phaseId) ? dto.phaseId : null;
     const codeVal = String(dto.code || '1').trim().toUpperCase();
 
-    // Ensure columns & flexible unique index exist
+    // Ensure columns & flexible unique index exist (catalog-checked to avoid redundant ALTER locks)
+    await this.ensureSectionColumns(slug);
     await this.tenantSchemaService.queryInTenant(
       slug,
-      `ALTER TABLE sections ADD COLUMN IF NOT EXISTS college_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS course_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS department_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS phase_id UUID;
-       ALTER TABLE sections ADD COLUMN IF NOT EXISTS semester VARCHAR(50);
-       DROP INDEX IF EXISTS uq_batch_section_code_idx;
+      `DROP INDEX IF EXISTS uq_batch_section_code_idx;
        CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_dept_sem_section_code_idx
          ON sections (batch_id, COALESCE(department_id::text, ''), COALESCE(semester, ''), code);`,
     ).catch(() => {});

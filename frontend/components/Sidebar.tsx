@@ -434,15 +434,15 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
         } catch {}
       }
       if (cached && Date.now() - cached.timestamp < PERMS_CACHE_TTL_MS) {
-        if (!enabledKeys || enabledKeys.length === 0) {
-          setEnabledKeys(cached.keys);
-        }
+        setEnabledKeys(cached.keys);
         return;
       }
 
       // Fetch enabled keys for this firm + role from PostgreSQL database
+      const authToken = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
       fetch(`/api/firms/${tenantSlug}/role-permissions?role=${targetRole}&_t=${Date.now()}`, {
         cache: 'no-store',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
       })
         .then(async (res) => {
           if (res.ok) {
@@ -523,11 +523,11 @@ export default function Sidebar({ role: propRole }: SidebarProps) {
 
             setEnabledKeys(keysArray);
           } else {
-            setEnabledKeys([]);
+            setEnabledKeys((prev) => prev);
           }
         })
         .catch(() => {
-          setEnabledKeys([]);
+          setEnabledKeys((prev) => prev);
         });
     }
   };

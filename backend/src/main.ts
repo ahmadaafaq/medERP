@@ -81,7 +81,11 @@ async function bootstrap() {
   }
 
   const port = process.env.PORT || 3001;
-  await app.listen(port, '0.0.0.0');
+  const httpServer = await app.listen(port, '0.0.0.0');
+  // Prevent Node's default 5s server keepAliveTimeout from closing sockets beneath reverse proxies
+  httpServer.keepAliveTimeout = 65000;
+  httpServer.headersTimeout = 66000;
+  httpServer.requestTimeout = 120000;
   logger.log(`🚀 MedERP Backend API running on port ${port} (0.0.0.0)`);
   logger.log(`📝 Structured API & trace logs directory: ${appLogger.getLogDirectory()}`);
   if (!isProd) {

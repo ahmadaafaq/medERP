@@ -327,7 +327,13 @@ export default function AssessmentMarksReportView({
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Reg No</span>
-              <span className="font-mono font-bold text-[#5B4BFF]">{report.studentInfo.reg_no || report.studentInfo.registration_no || report.studentInfo.roll_no || '-'}</span>
+              <span className="font-mono font-bold text-[#5B4BFF]">{report.studentInfo.reg_no || report.studentInfo.registration_no || '-'}</span>
+            </div>
+            <div>
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Roll No</span>
+              <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                {(report.studentInfo.university_roll_no !== undefined ? report.studentInfo.university_roll_no : report.studentInfo.roll_no) || '-'}
+              </span>
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase text-slate-400 block">Course & Branch</span>
@@ -706,6 +712,7 @@ export default function AssessmentMarksReportView({
                     <tr>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15">sl_no</th>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15">reg_no</th>
+                      <th rowSpan={3} className="py-2 px-2.5 border border-white/15">roll_no</th>
                       <th rowSpan={3} className="py-2 px-2.5 border border-white/15 min-w-[160px]">student_name</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">course_cd</th>
                       <th rowSpan={3} className="py-2 px-2 border border-white/15">branch_cd</th>
@@ -782,7 +789,10 @@ export default function AssessmentMarksReportView({
                           className="hover:bg-[#F6F8FC] dark:hover:bg-slate-800/60 transition cursor-pointer"
                         >
                           <td className="py-2 px-2.5 font-mono text-slate-400">{st.sl_no}</td>
-                          <td className="py-2 px-2.5 font-mono font-bold text-[#5B4BFF]">{st.reg_no || st.registration_no || st.roll_no || '-'}</td>
+                          <td className="py-2 px-2.5 font-mono font-bold text-[#5B4BFF]">{st.reg_no || st.registration_no || '-'}</td>
+                          <td className="py-2 px-2.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                            {(st.university_roll_no !== undefined ? st.university_roll_no : st.roll_no) || '-'}
+                          </td>
                           <td className="py-2 px-2.5 font-bold text-[#1B1E28] dark:text-white">{st.student_name}</td>
                           <td className="py-2 px-2 font-mono text-slate-500">{st.course_cd}</td>
                           <td className="py-2 px-2 font-mono text-slate-500">{st.branch_cd}</td>
@@ -926,7 +936,9 @@ export default function AssessmentMarksReportView({
             <div className="p-5 bg-[#2D2575] text-white flex items-center justify-between gap-3">
               <div>
                 <span className="text-[10px] font-mono uppercase tracking-widest text-white/75">
-                  Reg No: {selectedStudent.reg_no || selectedStudent.registration_no || selectedStudent.roll_no || '-'} • Course {selectedStudent.course_cd} • Sem {selectedStudent.sem_cd}
+                  Reg No: {selectedStudent.reg_no || selectedStudent.registration_no || '-'} • Roll No:{' '}
+                  {(selectedStudent.university_roll_no !== undefined ? selectedStudent.university_roll_no : selectedStudent.roll_no) || '-'} • Course{' '}
+                  {selectedStudent.course_cd} • Sem {selectedStudent.sem_cd}
                 </span>
                 <h3 className="text-lg font-black">{selectedStudent.student_name}</h3>
               </div>

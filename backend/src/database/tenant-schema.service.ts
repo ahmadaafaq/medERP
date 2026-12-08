@@ -38,6 +38,105 @@ export class TenantSchemaService implements OnApplicationBootstrap {
   private static readonly ensuredSchemas = new Set<string>();
   private static readonly inFlightProvisioning = new Map<string, Promise<void>>();
   private static readonly inFlightEnsureSchema = new Map<string, Promise<void>>();
+  private static readonly ensuredTableColumns = new Set<string>();
+  private static readonly inFlightTableChecks = new Map<string, Promise<void>>();
+
+  private isSafePgIdentifier(ident: string): boolean {
+    return /^[a-zA-Z0-9_-]+$/.test(ident);
+  }
+
+  /**
+   * Ensures a schema/table and its required columns exist without acquiring
+   * AccessExclusiveLocks when columns are already present. Memoized per process
+   * with single-flight deduplication across concurrent requests.
+   */
+  public async ensureTableAndColumns(
+    tableSchema: string,
+    tableName: string,
+    columns: Array<{ name: string; ddl: string }>,
+    createTableSql?: string,
+  ): Promise<void> {
+    if (!this.isSafePgIdentifier(tableSchema) || !this.isSafePgIdentifier(tableName)) {
+      throw new Error(`Unsafe schema or table identifier: ${tableSchema}.${tableName}`);
+    }
+
+    const cacheKey = `${tableSchema}.${tableName}:${columns
+      .map((c) => c.name.toLowerCase())
+      .sort()
+      .join(',')}`;
+    if (TenantSchemaService.ensuredTableColumns.has(cacheKey)) {
+      return;
+    }
+
+    const existingFlight = TenantSchemaService.inFlightTableChecks.get(cacheKey);
+    if (existingFlight) {
+      return await existingFlight;
+    }
+
+    const promise = (async () => {
+      try {
+        if (tableSchema !== 'public') {
+          const schemaRows: Array<{ schema_name: string }> = await this.dataSource.query(
+            `SELECT schema_name FROM information_schema.schemata WHERE schema_name = $1 LIMIT 1`,
+            [tableSchema],
+          );
+          if (schemaRows.length === 0) {
+            await this.dataSource.query(`CREATE SCHEMA IF NOT EXISTS "${tableSchema}";`);
+          }
+        }
+
+        let colRows: Array<{ column_name: string }> = await this.dataSource.query(
+          `SELECT column_name
+           FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = $2`,
+          [tableSchema, tableName],
+        );
+
+        if (colRows.length === 0 && createTableSql) {
+          await this.dataSource.query(createTableSql);
+          colRows = await this.dataSource.query(
+            `SELECT column_name
+             FROM information_schema.columns
+             WHERE table_schema = $1 AND table_name = $2`,
+            [tableSchema, tableName],
+          );
+        }
+
+        if (colRows.length === 0) {
+          // Table does not exist yet and no CREATE statement was supplied — skip blind ALTER TABLE
+          return;
+        }
+
+        const existingSet = new Set(colRows.map((r) => String(r.column_name).toLowerCase()));
+        const missingCols = columns.filter((col) => !existingSet.has(col.name.toLowerCase()));
+
+        if (missingCols.length > 0) {
+          const runner = this.dataSource.createQueryRunner();
+          await runner.connect();
+          try {
+            await runner.query(`SET lock_timeout = '5000ms'`).catch(() => {});
+            for (const col of missingCols) {
+              await runner.query(
+                `ALTER TABLE "${tableSchema}"."${tableName}" ADD COLUMN IF NOT EXISTS ${col.ddl};`,
+              );
+            }
+          } finally {
+            await runner.query(`RESET lock_timeout`).catch(() => {});
+            await runner.release();
+          }
+        }
+
+        TenantSchemaService.ensuredTableColumns.add(cacheKey);
+      } catch (err: any) {
+        this.logger.warn(`ensureTableAndColumns(${tableSchema}.${tableName}) warning: ${err.message}`);
+      } finally {
+        TenantSchemaService.inFlightTableChecks.delete(cacheKey);
+      }
+    })();
+
+    TenantSchemaService.inFlightTableChecks.set(cacheKey, promise);
+    return await promise;
+  }
 
   /**
    * Provision a new tenant schema with all required tables.
@@ -58,31 +157,59 @@ export class TenantSchemaService implements OnApplicationBootstrap {
       const schema = `tenant_${resolvedSlug}`;
       this.logger.log(`Provisioning schema: ${schema}`);
 
+      const existingCore: Array<{ table_name: string }> = await this.dataSource
+        .query(
+          `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'students' LIMIT 1`,
+          [schema],
+        )
+        .catch(() => []);
+
+      if (existingCore.length > 0) {
+        // Already provisioned schema: run lock-safe upgrade path instead of holding a multi-table DDL transaction
+        try {
+          await this.ensureLatestSchema(resolvedSlug);
+          TenantSchemaService.provisionedSchemas.add(resolvedSlug);
+          await this.dataSource
+            .query(
+              `UPDATE public.tenants SET schema_provisioned = true, updated_at = NOW() WHERE LOWER(slug) IN ($1, $2) AND schema_provisioned IS DISTINCT FROM true`,
+              [resolvedSlug, slug.toLowerCase().trim()],
+            )
+            .catch(() => {});
+        } finally {
+          TenantSchemaService.inFlightProvisioning.delete(resolvedSlug);
+        }
+        return;
+      }
+
       const runner: QueryRunner = this.dataSource.createQueryRunner();
       await runner.connect();
-      await runner.startTransaction();
 
       try {
+        // Phase 1: Create schema and tables in a dedicated DDL transaction and commit immediately to release table locks
+        await runner.startTransaction();
         await runner.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
         await runner.query(`SET search_path TO "${schema}"`);
-
         await this.createTenantTables(runner, schema);
-        await this.seedDefaultData(runner, slug);
-
         await runner.commitTransaction();
+
+        // Phase 2: Seed default data outside the DDL transaction so data updates never retain AccessExclusiveLocks
+        await runner.query(`SET search_path TO "${schema}"`);
+        await this.seedDefaultData(runner, resolvedSlug);
 
         TenantSchemaService.provisionedSchemas.add(resolvedSlug);
         TenantSchemaService.ensuredSchemas.add(resolvedSlug);
 
         // Mark tenant schema as provisioned in public schema
         await this.dataSource.query(
-          `UPDATE public.tenants SET schema_provisioned = true, updated_at = NOW() WHERE slug = $1`,
-          [slug],
+          `UPDATE public.tenants SET schema_provisioned = true, updated_at = NOW() WHERE LOWER(slug) IN ($1, $2)`,
+          [resolvedSlug, slug.toLowerCase().trim()],
         );
 
         this.logger.log(`Schema provisioned successfully: ${schema}`);
       } catch (err) {
-        await runner.rollbackTransaction();
+        if (runner.isTransactionActive) {
+          await runner.rollbackTransaction().catch(() => {});
+        }
         this.logger.error(`Failed to provision schema ${schema}:`, err);
         throw err;
       } finally {
@@ -943,9 +1070,25 @@ export class TenantSchemaService implements OnApplicationBootstrap {
         `).catch(() => { });
 
         // ── Colleges (added in tenant institutional migration) ───────────────
-        await runner.query(`
-          CREATE TABLE IF NOT EXISTS "${schema}".colleges (
+        await this.ensureTableAndColumns(
+          schema,
+          'colleges',
+          [
+            { name: 'tenant_id', ddl: 'tenant_id UUID' },
+            { name: 'code', ddl: 'code VARCHAR(50)' },
+            { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+            { name: 'name', ddl: 'name VARCHAR(255)' },
+            { name: 'slug', ddl: 'slug VARCHAR(100)' },
+            { name: 'domain', ddl: 'domain VARCHAR(255)' },
+            { name: 'plan', ddl: "plan VARCHAR(50) DEFAULT 'enterprise'" },
+            { name: 'primary_color', ddl: "primary_color VARCHAR(50) DEFAULT '#5B4BFF'" },
+            { name: 'logo_url', ddl: 'logo_url TEXT' },
+            { name: 'is_active', ddl: 'is_active BOOLEAN DEFAULT true' },
+            { name: 'updated_at', ddl: 'updated_at TIMESTAMPTZ DEFAULT NOW()' },
+          ],
+          `CREATE TABLE IF NOT EXISTS "${schema}".colleges (
             id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+            tenant_id     UUID,
             code          VARCHAR(50),
             colg_cd       VARCHAR(50),
             name          VARCHAR(255) NOT NULL,
@@ -957,18 +1100,8 @@ export class TenantSchemaService implements OnApplicationBootstrap {
             is_active     BOOLEAN      DEFAULT true,
             created_at    TIMESTAMPTZ  DEFAULT NOW(),
             updated_at    TIMESTAMPTZ  DEFAULT NOW()
-          );
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS code VARCHAR(50);
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS name VARCHAR(255);
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS slug VARCHAR(100);
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS domain VARCHAR(255);
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS plan VARCHAR(50) DEFAULT 'enterprise';
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS primary_color VARCHAR(50) DEFAULT '#5B4BFF';
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS logo_url TEXT;
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
-          ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
-        `).catch(() => { });
+          )`,
+        );
 
         // ── Courses (added in later migration) ───────────────────────────────
         await runner.query(`
@@ -1666,6 +1799,7 @@ export class TenantSchemaService implements OnApplicationBootstrap {
     await runner.query(`
       CREATE TABLE IF NOT EXISTS "${schema}".colleges (
         id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id     UUID,
         code          VARCHAR(50),
         colg_cd       VARCHAR(50),
         name          VARCHAR(255) NOT NULL,
@@ -1678,16 +1812,6 @@ export class TenantSchemaService implements OnApplicationBootstrap {
         created_at    TIMESTAMPTZ  DEFAULT NOW(),
         updated_at    TIMESTAMPTZ  DEFAULT NOW()
       );
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS code VARCHAR(50);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS name VARCHAR(255);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS slug VARCHAR(100);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS domain VARCHAR(255);
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS plan VARCHAR(50) DEFAULT 'enterprise';
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS primary_color VARCHAR(50) DEFAULT '#5B4BFF';
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS logo_url TEXT;
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
-      ALTER TABLE "${schema}".colleges ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
     `).catch(() => { });
 
     // ── Departments ────────────────────────────────────────────────────────
@@ -3328,18 +3452,78 @@ export class TenantSchemaService implements OnApplicationBootstrap {
     `).catch(() => {});
   }
 
+  private async linkUnlinkedEntitiesToUsers(
+    runner: QueryRunner,
+    schema: string,
+    opts: {
+      table: 'students' | 'faculty';
+      role: 'STUDENT' | 'FACULTY';
+      emailExprSql: string;
+      nonEmptyExprSql: string;
+      passwordHash: string;
+    },
+  ): Promise<void> {
+    if (!this.isSafePgIdentifier(schema)) return;
+    const colRows: Array<{ data_type: string }> = await runner
+      .query(
+        `SELECT data_type FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND column_name = 'user_id' LIMIT 1`,
+        [schema, opts.table],
+      )
+      .catch(() => []);
+    const targetCast = colRows[0]?.data_type === 'uuid' ? 'uuid' : 'text';
+
+    await runner
+      .query(
+        `INSERT INTO "${schema}".users (email, password_hash, role, onboarding_completed, must_change_password)
+         SELECT DISTINCT
+           ${opts.emailExprSql},
+           $1,
+           $2,
+           true,
+           false
+         FROM "${schema}".${opts.table} t
+         WHERE t.user_id IS NULL
+           AND ${opts.nonEmptyExprSql}
+         ON CONFLICT (email) DO NOTHING`,
+        [opts.passwordHash, opts.role],
+      )
+      .catch(() => {});
+
+    await runner
+      .query(
+        `WITH matched AS (
+           SELECT DISTINCT ON (u.id) t.id::text AS entity_id, u.id::${targetCast} AS user_id
+           FROM "${schema}".${opts.table} t
+           JOIN "${schema}".users u
+             ON LOWER(u.email) = ${opts.emailExprSql}
+           WHERE t.user_id IS NULL
+             AND ${opts.nonEmptyExprSql}
+             AND NOT EXISTS (
+               SELECT 1 FROM "${schema}".${opts.table} t2 WHERE t2.user_id::text = u.id::text
+             )
+           ORDER BY u.id, t.id ASC
+         )
+         UPDATE "${schema}".${opts.table} t
+         SET user_id = m.user_id
+         FROM matched m
+         WHERE t.id::text = m.entity_id
+           AND t.user_id IS NULL`,
+      )
+      .catch(() => {});
+  }
+
   private async seedDefaultData(runner: QueryRunner, slug: string): Promise<void> {
     const resolvedSlug = this.resolveTenantSlug(slug);
     const schema = `tenant_${resolvedSlug}`;
 
-    // Add missing timetable_slots columns if updating existing schemas
-    await runner.query(`
-      ALTER TABLE "${schema}".timetable_slots ADD COLUMN IF NOT EXISTS group_name VARCHAR(100);
-      ALTER TABLE "${schema}".timetable_slots ADD COLUMN IF NOT EXISTS topic VARCHAR(255);
-      ALTER TABLE "${schema}".timetable_slots ADD COLUMN IF NOT EXISTS competency_codes VARCHAR(255);
-      ALTER TABLE "${schema}".timetable_slots ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'APPROVED';
-      ALTER TABLE "${schema}".timetable_slots ADD COLUMN IF NOT EXISTS draft_id UUID;
-    `);
+    // Add missing timetable_slots columns if updating existing schemas (catalog-checked to avoid redundant locks)
+    await this.ensureTableAndColumns(schema, 'timetable_slots', [
+      { name: 'group_name', ddl: 'group_name VARCHAR(100)' },
+      { name: 'topic', ddl: 'topic VARCHAR(255)' },
+      { name: 'competency_codes', ddl: 'competency_codes VARCHAR(255)' },
+      { name: 'status', ddl: "status VARCHAR(50) DEFAULT 'APPROVED'" },
+      { name: 'draft_id', ddl: 'draft_id UUID' },
+    ]);
 
     // Seed default leave types
     try {
@@ -3532,59 +3716,23 @@ export class TenantSchemaService implements OnApplicationBootstrap {
       } catch (e) { }
     }
 
-    // 7. Auto-link any remaining unlinked students in students table to users table for authentic login
+    // 7 & 8. Set-based auto-link for any unlinked students & faculty (type-safe across text/uuid schemas)
     try {
-      const unlinkedStudents = await runner.query(`
-        SELECT id, registration_no FROM "${schema}".students WHERE user_id IS NULL AND registration_no IS NOT NULL
-      `);
+      await this.linkUnlinkedEntitiesToUsers(runner, schema, {
+        table: 'students',
+        role: 'STUDENT',
+        emailExprSql: "LOWER(TRIM(t.registration_no)) || '@srms.ac.in'",
+        nonEmptyExprSql: "t.registration_no IS NOT NULL AND TRIM(t.registration_no) <> ''",
+        passwordHash: defaultPasswordHash,
+      });
 
-      for (const st of unlinkedStudents) {
-        const studentEmail = `${st.registration_no.toLowerCase()}@srms.ac.in`;
-        let uRes = await runner.query(`SELECT id FROM "${schema}".users WHERE LOWER(email) = $1 LIMIT 1`, [studentEmail.toLowerCase()]);
-        let uId = uRes[0]?.id;
-
-        if (!uId) {
-          const createRes = await runner.query(`
-            INSERT INTO "${schema}".users (email, password_hash, role, onboarding_completed, must_change_password)
-            VALUES ($1, $2, 'STUDENT', true, false)
-            ON CONFLICT (email) DO NOTHING
-            RETURNING id;
-          `, [studentEmail.toLowerCase(), defaultPasswordHash]);
-          uId = createRes[0]?.id;
-        }
-
-        if (uId) {
-          await runner.query(`UPDATE "${schema}".students SET user_id = $1 WHERE id = $2 AND user_id IS NULL`, [uId, st.id]).catch(() => { });
-        }
-      }
-    } catch (e) { }
-
-    // 8. Auto-link any remaining unlinked faculty in faculty table to users table for authentic login
-    try {
-      const unlinkedFaculty = await runner.query(`
-        SELECT id, emp_id, name FROM "${schema}".faculty WHERE user_id IS NULL AND emp_id IS NOT NULL
-      `);
-
-      for (const f of unlinkedFaculty) {
-        const cleanEmp = f.emp_id.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-        const facultyEmail = `${cleanEmp}@srms.edu`;
-        let uRes = await runner.query(`SELECT id FROM "${schema}".users WHERE LOWER(email) = $1 LIMIT 1`, [facultyEmail]);
-        let uId = uRes[0]?.id;
-
-        if (!uId) {
-          const createRes = await runner.query(`
-            INSERT INTO "${schema}".users (email, password_hash, role, onboarding_completed, must_change_password)
-            VALUES ($1, $2, 'FACULTY', true, false)
-            ON CONFLICT (email) DO NOTHING
-            RETURNING id;
-          `, [facultyEmail, defaultPasswordHash]);
-          uId = createRes[0]?.id;
-        }
-
-        if (uId) {
-          await runner.query(`UPDATE "${schema}".faculty SET user_id = $1 WHERE id = $2 AND user_id IS NULL`, [uId, f.id]).catch(() => { });
-        }
-      }
+      await this.linkUnlinkedEntitiesToUsers(runner, schema, {
+        table: 'faculty',
+        role: 'FACULTY',
+        emailExprSql: "LOWER(regexp_replace(t.emp_id, '[^a-zA-Z0-9]', '', 'g')) || '@srms.edu'",
+        nonEmptyExprSql: "t.emp_id IS NOT NULL AND regexp_replace(t.emp_id, '[^a-zA-Z0-9]', '', 'g') <> ''",
+        passwordHash: defaultPasswordHash,
+      });
     } catch (e) { }
 
     // 9. Seed authentic timetable slots & competencies / subtopics depending on college type

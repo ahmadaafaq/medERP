@@ -1123,7 +1123,20 @@ export default function AdminMasterPage() {
       });
       if (res.ok) {
         const json = await res.json();
-        setBatches(json.data || json || []);
+        const rawList = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);
+        const seen = new Set<string>();
+        const cleaned = rawList.filter((b: any) => {
+          if (!b) return false;
+          const colKey = String(b.college_slug || b.college_id || b.colg_cd || '').trim().toLowerCase();
+          const crsKey = String(b.course_cd || b.course_code || '').trim().toLowerCase();
+          const batKey = String(b.batch_cd || b.code || b.year || b.id || '').trim().toLowerCase();
+          const yearKey = String(b.year || '').trim();
+          const key = `${colKey}::${crsKey}::${batKey}::${yearKey}`;
+          if (!batKey || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        setBatches(cleaned);
       }
     } catch (err) {
       console.error('[AdminMaster] Error loading batches:', err);
@@ -4017,15 +4030,33 @@ export default function AdminMasterPage() {
   const availableFilterBatches = useMemo(() => {
     const targetCol = colleges.find(c => c.code === selectedCollegeFilter || c.id === selectedCollegeFilter || c.slug === selectedCollegeFilter);
     const targetColCd = targetCol?.code || targetCol?.id;
-    const colBatches = batches.filter(b => {
+    const rawColBatches = batches.filter(b => {
       const matchCol = selectedCollegeFilter === 'all' ||
         b.college_id === targetCol?.id ||
         b.college_slug === targetCol?.slug ||
         String(b.colg_cd) === String(targetColCd);
       if (!matchCol) return false;
-      if (selectedCourseFilter !== 'all' && b.course_cd && String(b.course_cd) !== String(selectedCourseFilter)) return false;
+      const bCourse = b.course_cd ?? b.course_code;
+      if (selectedCourseFilter !== 'all' && bCourse && String(bCourse) !== String(selectedCourseFilter)) return false;
       return true;
     });
+
+    const dedupMap = new Map<string, any>();
+    for (const b of rawColBatches) {
+      const batVal = String(b.batch_cd || b.code || b.id || '').trim();
+      if (!batVal) continue;
+      const yearLabel = String(b.year || b.name || '').trim();
+      const dedupKey = selectedCourseFilter !== 'all' ? batVal : `${batVal}::${yearLabel}`;
+      if (!dedupMap.has(dedupKey)) {
+        dedupMap.set(dedupKey, b);
+      }
+    }
+    const colBatches = Array.from(dedupMap.values()).sort((a: any, b: any) => {
+      const yDiff = (Number(b.year) || 0) - (Number(a.year) || 0);
+      if (yDiff !== 0) return yDiff;
+      return (Number(b.batch_cd || b.code) || 0) - (Number(a.batch_cd || a.code) || 0);
+    });
+
     const baseList = colBatches.length > 0 ? colBatches : [
       { id: '1', batch_cd: '1', code: '1', name: 'Batch 2024' },
       { id: '2', batch_cd: '2', code: '2', name: 'Batch 2025' },
@@ -4481,6 +4512,7 @@ export default function AdminMasterPage() {
                   onChange={(e) => {
                     setSelectedCourseFilter(e.target.value);
                     setSelectedBranchFilter('all');
+                    setSelectedBatchFilter('all');
                     setSelectedSubjectFilter('all');
                     setCurrentPage(1);
                   }}
@@ -4524,8 +4556,13 @@ export default function AdminMasterPage() {
                   className="bg-transparent text-slate-900 dark:text-white font-extrabold focus:outline-none cursor-pointer text-xs max-w-[150px] truncate"
                 >
                   <option value="all">All Batches ({availableFilterBatches.length})</option>
-                  {availableFilterBatches.map((b: any) => (
-                    <option key={b.id || b.batch_cd || b.code} value={b.batch_cd || b.code || b.id}>[#{b.batch_cd || b.code}] {b.name || b.year}</option>
+                  {availableFilterBatches.map((b: any, idx: number) => (
+                    <option
+                      key={`${b.batch_cd || b.code || b.id}::${b.year || b.name || ''}::${idx}`}
+                      value={b.batch_cd || b.code || b.id}
+                    >
+                      [#{b.batch_cd || b.code}] {b.name || b.year}
+                    </option>
                   ))}
                 </select>
               </div>

@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
+import StudentBulkImportModal from '@/components/student-master/StudentBulkImportModal';
 
 const ActionButtons = ({ onView, onEdit, onDelete }: { onView: () => void, onEdit: () => void, onDelete?: () => void }) => (
   <div className="flex items-center justify-end gap-1.5">
@@ -201,6 +202,7 @@ interface College {
 
 interface Course {
   id: string;
+  rawId?: string;
   code: string;
   name: string;
   college_id?: string;
@@ -210,7 +212,9 @@ interface Course {
 
 interface Batch {
   id: string;
+  rawId?: string;
   code: string;
+  name?: string;
   year: number;
   course_cd?: string;
   course_code?: string;
@@ -221,6 +225,7 @@ interface Batch {
 
 interface AcademicSession {
   id: string;
+  rawId?: string;
   name: string;
   college_id?: string;
   colg_cd?: string;
@@ -231,6 +236,7 @@ interface AcademicSession {
 
 interface Branch {
   id: string;
+  rawId?: string;
   code: string;
   name: string;
   college_id?: string;
@@ -389,23 +395,8 @@ export default function StudentMasterPage() {
     data?: any[];
   } | null>(null);
 
-  // Excel Bulk Import States
+  // Excel Bulk Import Modal State
   const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false);
-  const [importTargetCollege, setImportTargetCollege] = useState('1');
-  const [importTargetCourse, setImportTargetCourse] = useState('2');
-  const [importTargetBranch, setImportTargetBranch] = useState("'1'");
-  const [importTargetBatch, setImportTargetBatch] = useState("'18'");
-  const [importFileName, setImportFileName] = useState('');
-  const [importParsedRows, setImportParsedRows] = useState<any[]>([]);
-  const [importingBulk, setImportingBulk] = useState(false);
-  const [importResult, setImportResult] = useState<{
-    success: boolean;
-    total: number;
-    createdCount: number;
-    updatedCount: number;
-    failedCount: number;
-    failed: any[];
-  } | null>(null);
 
   const [currentStep, setCurrentStep] = useState(1);
   const [editModeId, setEditModeId] = useState<string | null>(null);
@@ -571,15 +562,23 @@ export default function StudentMasterPage() {
     return uniqueList;
   }, [allBranches, formData.courseId]);
 
-  // Dynamically filter batches in wizard form modal based on selected course
+  // Dynamically filter batches in wizard form modal based on selected course (fallback to allBatches so batch always loads)
   const filteredBatches = useMemo(() => {
-    let list = allBatches;
-    if (formData.courseId) {
-      list = list.filter(b => String(b.course_cd) === String(formData.courseId));
-    }
+    const crsObj = allCourses.find(
+      (c) => String(c.course_cd || c.code) === String(formData.courseId) || String(c.id) === String(formData.courseId) || String(c.rawId || '') === String(formData.courseId),
+    );
+    const matched = formData.courseId
+      ? allBatches.filter(
+          (b) =>
+            !b.course_cd ||
+            String(b.course_cd) === String(formData.courseId) ||
+            (crsObj?.name && String(b.course_cd).toLowerCase() === crsObj.name.toLowerCase()),
+        )
+      : allBatches;
+    const source = matched.length > 0 ? matched : allBatches;
     const seen = new Set<string>();
     const uniqueList: Batch[] = [];
-    for (const b of list) {
+    for (const b of source) {
       const key = `${b.batch_cd || b.code}_${b.year}_${b.code}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -587,7 +586,7 @@ export default function StudentMasterPage() {
       }
     }
     return uniqueList.sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
-  }, [allBatches, formData.courseId]);
+  }, [allBatches, allCourses, formData.courseId]);
 
   // Dynamically filter branches in filter console based on selectedCourse
   const displayedFilterBranches = useMemo(() => {
@@ -629,18 +628,34 @@ export default function StudentMasterPage() {
     try {
       const token = localStorage.getItem('token') || '';
       const headers = { 'Authorization': `Bearer ${token}` };
-      const [resCrs, resBat, resSess, resBr, resProf, resGrp] = await Promise.all([
+      const fetchSessions = async () => {
+        if (slug.toLowerCase().includes('srms')) {
+          try {
+            const srmsRes = await fetch(`/api/srms/sessions?tenant=${slug}`);
+            if (srmsRes.ok) {
+              const srmsJson = await srmsRes.json().catch(() => ({ data: [] }));
+              const srmsArr = Array.isArray(srmsJson) ? srmsJson : srmsJson.data || [];
+              if (srmsArr.length > 0) return srmsArr;
+            }
+          } catch {}
+        }
+        const dbRes = await fetch(`${API_BASE}/college-master/sessions?tenant=${slug}`, { headers }).catch(() => null);
+        if (!dbRes || !dbRes.ok) return [];
+        const dbJson = await dbRes.json().catch(() => ({ data: [] }));
+        return Array.isArray(dbJson) ? dbJson : dbJson.data || [];
+      };
+
+      const [resCrs, resBat, sessListRaw, resBr, resProf, resGrp] = await Promise.all([
         fetch(`${API_BASE}/college-master/courses?tenant=${slug}`, { headers }),
         fetch(`${API_BASE}/college-master/batches?tenant=${slug}`, { headers }),
-        fetch(`/api/srms/sessions?tenant=${slug}`).catch(() => fetch(`${API_BASE}/college-master/sessions?tenant=${slug}`, { headers })),
+        fetchSessions(),
         fetch(`${API_BASE}/college-master/branches?tenant=${slug}`, { headers }),
         fetch(`${API_BASE}/college-master/professionals?tenant=${slug}`, { headers }),
         fetch(`${API_BASE}/college-master/groups?tenant=${slug}`, { headers }),
       ]);
-      const [crs, bats, sess, branches, profs, grps] = await Promise.all([
+      const [crs, bats, branches, profs, grps] = await Promise.all([
         resCrs.json().catch(() => ({ data: [] })),
         resBat.json().catch(() => ({ data: [] })),
-        resSess.json().catch(() => ({ data: [] })),
         resBr.json().catch(() => ({ data: [] })),
         resProf.json().catch(() => ({ data: [] })),
         resGrp.json().catch(() => ({ data: [] })),
@@ -648,7 +663,7 @@ export default function StudentMasterPage() {
 
       const crsList = Array.isArray(crs) ? crs : (crs.data || []);
       const batsList = Array.isArray(bats) ? bats : (bats.data || []);
-      const sessList = Array.isArray(sess) ? sess : (sess.data || []);
+      const sessList = Array.isArray(sessListRaw) ? sessListRaw : [];
       const brList = Array.isArray(branches) ? branches : (branches.data || []);
 
       const courseSeen = new Set<string>();
@@ -661,6 +676,7 @@ export default function StudentMasterPage() {
         courseSeen.add(dedupKey);
         mappedCourses.push({
           id: rawCode,
+          rawId: String(c.id || rawCode),
           code: rawCode,
           course_cd: rawCode,
           name: String(c.name || c.course_name || `Course ${rawCode}`).trim(),
@@ -674,17 +690,24 @@ export default function StudentMasterPage() {
         return String(a.name).localeCompare(String(b.name));
       });
 
-      const mappedBatches: Batch[] = batsList.map((b: any) => ({
-        id: String(b.batch_cd || b.code || b.batch_name || b.year || b.id),
-        code: String(b.batch_name || b.year || b.batch_cd || b.code),
-        batch_cd: String(b.batch_cd || b.code || b.year),
-        year: Number(b.batch_name) || Number(b.year) || Number(b.code) || 2025,
-        course_cd: b.course_cd ? String(b.course_cd) : b.course_code ? String(b.course_code) : undefined,
-        college_id: b.college_id || b.colg_cd,
-      }));
+      const mappedBatches: Batch[] = batsList.map((b: any) => {
+        const yearMatch = String(b.year || b.name || b.batch_name || b.code || '').match(/20\d\d/);
+        const parsedYear = Number(yearMatch?.[0] || b.year || b.code || 2025);
+        return {
+          id: String(b.batch_cd || b.code || b.batch_name || b.year || b.id),
+          rawId: String(b.id || b.batch_cd || b.code || ''),
+          code: String(b.batch_name || b.year || b.batch_cd || b.code),
+          name: String(b.name || b.batch_name || (parsedYear ? `${parsedYear} Batch` : b.batch_cd || b.code)),
+          batch_cd: String(b.batch_cd || b.code || b.year),
+          year: Number.isNaN(parsedYear) ? 2025 : parsedYear,
+          course_cd: b.course_cd ? String(b.course_cd) : b.course_code ? String(b.course_code) : undefined,
+          college_id: b.college_id || b.colg_cd,
+        };
+      });
 
       const mappedSessions: AcademicSession[] = sessList.map((s: any) => ({
         id: String(s.session_cd || s.code || s.name || s.id),
+        rawId: String(s.id || s.session_cd || s.code || s.name || ''),
         code: String(s.session_cd || s.code || s.name),
         session_cd: String(s.session_cd || s.code || s.name),
         name: s.session_name || s.name || s.code,
@@ -698,6 +721,7 @@ export default function StudentMasterPage() {
         }
         return {
           id: String(b.branch_cd || b.code || b.id),
+          rawId: String(b.id || b.branch_cd || b.code || ''),
           code: String(b.branch_cd || b.code || b.id),
           branch_cd: String(b.branch_cd || b.code || b.id),
           name: bName,
@@ -894,12 +918,14 @@ export default function StudentMasterPage() {
   };
 
   const handleBatchChange = (bId: string) => {
-    const bat = allBatches.find((b) => b.batch_cd === bId || b.code === bId || String(b.year) === bId || b.id === bId);
+    const bat =
+      filteredBatches.find((b) => b.batch_cd === bId || b.code === bId || String(b.year) === bId || b.id === bId) ||
+      allBatches.find((b) => b.batch_cd === bId || b.code === bId || String(b.year) === bId || b.id === bId);
     const batchCode = bat ? (bat.batch_cd || bat.code || String(bat.year)) : bId;
     setFormData((prev) => ({
       ...prev,
       batchId: batchCode,
-      batchCode: batchCode,
+      batchCode: bat?.name || batchCode,
     }));
   };
 
@@ -1025,7 +1051,7 @@ export default function StudentMasterPage() {
   );
 
   useEffect(() => {
-    if (isModalOpen) {
+    if (isModalOpen && !editModeId) {
       const currentPhase = formData.professionalPhase || '';
       if (!isFormMedicalCourse && (currentPhase.includes('MBBS') || currentPhase.includes('Phase'))) {
         setFormData(prev => ({ ...prev, professionalPhase: 'Semester 1 (1st Year)' }));
@@ -1033,7 +1059,7 @@ export default function StudentMasterPage() {
         setFormData(prev => ({ ...prev, professionalPhase: '1st Professional MBBS (Phase I)' }));
       }
     }
-  }, [isFormMedicalCourse, isModalOpen]);
+  }, [isFormMedicalCourse, isModalOpen, editModeId]);
 
   const fetchStudents = async (overrides?: {
     overrideTenant?: string;
@@ -1175,18 +1201,38 @@ export default function StudentMasterPage() {
         const currentStudent = students.find((s) => s.id === studentId);
         const resolvedPhoto = studentData.photoUrl || currentStudent?.photo_url || studentData.photo_url || '';
 
-        setFormData((prev) => ({
-          ...prev,
-          ...studentData,
-          photoUrl: resolvedPhoto,
-          collegeId: studentData.collegeId || currentStudent?.college_name || selectedCollege || '1',
-          professionalPhase: studentData.professionalPhase || studentData.professional_phase || prev.professionalPhase || 'Semester 1 (1st Year)',
-          declarationSigned: true, // Auto sign declaration for edit
-        }));
+        const studentCollege = colleges.find(
+          (c) =>
+            c.id === studentData.collegeId ||
+            c.code === studentData.collegeId ||
+            c.colg_cd === studentData.collegeId ||
+            c.slug === studentData.collegeId ||
+            c.slug === studentData.tenantSlug ||
+            (studentData.collegeName && c.name?.toLowerCase() === String(studentData.collegeName).toLowerCase())
+        );
+        const colSlug = studentData.tenantSlug || studentCollege?.slug || tenantSlug;
+        const resolvedCollegeId =
+          studentCollege?.code ||
+          studentCollege?.colg_cd ||
+          studentCollege?.slug ||
+          studentCollege?.id ||
+          studentData.collegeId ||
+          colleges[0]?.code ||
+          '1';
 
-        // Load tenant data for the student's college
-        const studentCollege = colleges.find((c) => c.id === studentData.collegeId || c.code === studentData.collegeId || c.colg_cd === studentData.collegeId || c.slug === studentData.collegeId);
-        const colSlug = studentCollege?.slug || tenantSlug;
+        const rawCourseVal = String(studentData.courseId || studentData.courseCode || currentStudent?.course_code || '');
+        const rawBranchVal = String(studentData.branchId || studentData.branchCode || currentStudent?.branch_id || currentStudent?.branch_code || '');
+        const rawBatchVal = String(studentData.batchId || studentData.batchCode || currentStudent?.batch_id || currentStudent?.batch_code || '');
+        const rawSessionVal = String(studentData.sessionId || studentData.academicSession || currentStudent?.academic_session || '');
+
+        let resolvedCourseId = rawCourseVal;
+        let resolvedCourseCode = String(studentData.courseCode || rawCourseVal || '');
+        let resolvedBranchId = rawBranchVal;
+        let resolvedBatchId = rawBatchVal;
+        let resolvedBatchCode = String(studentData.batchCode || currentStudent?.batch_code || '');
+        let resolvedSessionId = rawSessionVal;
+        let resolvedAcademicSession = String(studentData.academicSession || currentStudent?.academic_session || '');
+
         if (colSlug) {
           const data = await loadTenantData(colSlug);
           setAllCourses(data.courses);
@@ -1194,13 +1240,190 @@ export default function StudentMasterPage() {
           setAllSessions(data.sessions);
           setAllBranches(data.branches);
           setAllProfessionals(data.professionals);
+
+          const matchedCourse = (data.courses || []).find(
+            (c: any) =>
+              String(c.course_cd || c.code) === rawCourseVal ||
+              String(c.rawId || '') === rawCourseVal ||
+              String(c.id) === rawCourseVal ||
+              String(c.name || '').toLowerCase() === String(studentData.courseCode || rawCourseVal).toLowerCase()
+          );
+          if (matchedCourse) {
+            resolvedCourseId = String(matchedCourse.course_cd || matchedCourse.code);
+            resolvedCourseCode = matchedCourse.name || resolvedCourseCode || resolvedCourseId;
+          }
+
+          const courseBranches = (data.branches || []).filter(
+            (b: any) => !b.course_cd || String(b.course_cd) === resolvedCourseId,
+          );
+          const branchPool = courseBranches.length > 0 ? courseBranches : data.branches || [];
+          const cleanBr = (v: string) => v.replace(/[()]/g, '').trim().toLowerCase();
+          const matchedBranch = branchPool.find(
+            (b: any) =>
+              String(b.branch_cd || b.code) === rawBranchVal ||
+              String(b.rawId || '') === rawBranchVal ||
+              String(b.id) === rawBranchVal ||
+              cleanBr(String(b.name || '')) === cleanBr(String(studentData.branchName || studentData.branchCode || rawBranchVal))
+          );
+          if (matchedBranch) {
+            resolvedBranchId = String(matchedBranch.branch_cd || matchedBranch.code);
+          }
+
+          const courseBatches = (data.batches || []).filter(
+            (b: any) => !b.course_cd || String(b.course_cd) === resolvedCourseId,
+          );
+          const batchPool = courseBatches.length > 0 ? courseBatches : data.batches || [];
+          const batchYearMatch = `${rawBatchVal} ${resolvedBatchCode} ${currentStudent?.batch_code || ''} ${currentStudent?.admission_year || ''}`.match(/20\d\d/)?.[0] || '';
+          const matchedBatch =
+            batchPool.find(
+              (b: any) =>
+                String(b.batch_cd || b.code) === rawBatchVal ||
+                String(b.rawId || '') === rawBatchVal ||
+                String(b.id) === rawBatchVal ||
+                String(b.name || '').toLowerCase() === resolvedBatchCode.toLowerCase() ||
+                String(b.year || '') === rawBatchVal ||
+                (batchYearMatch && String(b.year || '') === batchYearMatch)
+            ) ||
+            (data.batches || []).find(
+              (b: any) =>
+                String(b.rawId || '') === rawBatchVal ||
+                String(b.batch_cd || b.code) === rawBatchVal ||
+                (batchYearMatch && String(b.year || '') === batchYearMatch)
+            );
+          if (matchedBatch) {
+            resolvedBatchId = String(matchedBatch.batch_cd || matchedBatch.code || matchedBatch.year || '');
+            resolvedBatchCode = matchedBatch.name || `${matchedBatch.year} Batch`;
+          } else if (batchYearMatch) {
+            resolvedBatchId = resolvedBatchId || batchYearMatch;
+            resolvedBatchCode = resolvedBatchCode || `${batchYearMatch} Batch`;
+          }
+
+          const cleanSess = (v: string) => v.replace(/\s*Academic Session$/i, '').trim().toLowerCase();
+          const sessYearPair = batchYearMatch ? `${batchYearMatch}-${Number(batchYearMatch) + 1}` : '';
+          const matchedSession =
+            (data.sessions || []).find(
+              (s: any) =>
+                String(s.session_cd || s.code || s.name) === rawSessionVal ||
+                String(s.rawId || '') === rawSessionVal ||
+                String(s.id) === rawSessionVal ||
+                (resolvedAcademicSession && cleanSess(String(s.name || s.session_name || '')) === cleanSess(resolvedAcademicSession)) ||
+                (sessYearPair && String(s.name || '').includes(sessYearPair))
+            ) || data.sessions?.[0];
+          if (matchedSession) {
+            resolvedSessionId = String(matchedSession.session_cd || matchedSession.code || matchedSession.name);
+            resolvedAcademicSession = resolvedAcademicSession || matchedSession.name || matchedSession.session_name || resolvedSessionId;
+          }
         }
+
+        const fullParts = String(studentData.name || currentStudent?.name || '').trim().split(/\s+/).filter(Boolean);
+        setFormData((prev) => ({
+          ...prev,
+          ...studentData,
+          photoUrl: resolvedPhoto,
+          collegeId: resolvedCollegeId,
+          collegeName: studentData.collegeName || studentCollege?.name || currentStudent?.college_name || '',
+          courseId: resolvedCourseId,
+          courseCode: resolvedCourseCode,
+          branchId: resolvedBranchId || '',
+          batchId: resolvedBatchId,
+          batchCode: resolvedBatchCode,
+          sessionId: resolvedSessionId,
+          academicSession: resolvedAcademicSession,
+          firstName: studentData.firstName || fullParts[0] || '',
+          middleName: studentData.middleName ?? (fullParts.length > 2 ? fullParts.slice(1, -1).join(' ') : ''),
+          lastName: studentData.lastName ?? (fullParts.length > 1 ? fullParts[fullParts.length - 1] : ''),
+          gender: studentData.gender || 'Male',
+          bloodGroup: studentData.bloodGroup || 'B+',
+          mobileNumber: studentData.mobileNumber || '',
+          emailAddress: studentData.emailAddress || '',
+          registrationNo: studentData.registrationNo || currentStudent?.registration_no || '',
+          rollNo: studentData.rollNo || currentStudent?.rollno || '',
+          dob: studentData.dob ? String(studentData.dob).slice(0, 10) : '2002-05-15',
+          residencyType: studentData.residencyType || currentStudent?.residency_type || 'Day Scholar',
+          admissionType: studentData.admissionType || currentStudent?.admission_type || 'Regular Admission',
+          fatherName: studentData.fatherName || '',
+          fatherOccupation: studentData.fatherOccupation || '',
+          fatherMobile: studentData.fatherMobile || '',
+          motherName: studentData.motherName || '',
+          motherOccupation: studentData.motherOccupation || '',
+          motherMobile: studentData.motherMobile || '',
+          annualIncome: studentData.annualIncome ?? 0,
+          permanentAddress1: studentData.permanentAddress1 || '',
+          permanentAddress2: studentData.permanentAddress2 || '',
+          permanentCity: studentData.permanentCity || '',
+          permanentDistrict: studentData.permanentDistrict || '',
+          permanentState: studentData.permanentState || '',
+          permanentPincode: studentData.permanentPincode || '',
+          class10Board: studentData.class10Board || '',
+          class10Pct: studentData.class10Pct ?? 0,
+          class12Board: studentData.class12Board || '',
+          class12Physics: studentData.class12Physics ?? 0,
+          class12Chemistry: studentData.class12Chemistry ?? 0,
+          class12Biology: studentData.class12Biology ?? 0,
+          class12English: studentData.class12English ?? 0,
+          class12Pct: studentData.class12Pct ?? 0,
+          neetRollNo: studentData.neetRollNo || '',
+          neetScore: studentData.neetScore ?? 0,
+          neetPercentile: studentData.neetPercentile ?? 0,
+          neetAirRank: studentData.neetAirRank ?? 0,
+          hostelRequired: Boolean(studentData.hostelRequired),
+          hostelName: studentData.hostelName || '',
+          roomNumber: studentData.roomNumber || '',
+          libraryCardNo: studentData.libraryCardNo || '',
+          bankName: studentData.bankName || '',
+          accountNumber: studentData.accountNumber || '',
+          ifscCode: studentData.ifscCode || '',
+          vaccinationStatus: studentData.vaccinationStatus || 'Fully Vaccinated',
+          admissionStatus: studentData.admissionStatus || 'ACTIVE',
+          professionalPhase:
+            studentData.professionalPhase ||
+            studentData.professional_phase ||
+            currentStudent?.professional_phase ||
+            prev.professionalPhase ||
+            'Semester 1 (1st Year)',
+          declarationSigned: true,
+        }));
+
         setEditModeId(studentId);
         setCurrentStep(1);
         setIsModalOpen(true);
       }
     } catch (err) {
       console.error('Failed to fetch student details for edit', err);
+    }
+  };
+
+  const handleQuickPhotoUpdate = async (studentId: string, photoDataUrl: string) => {
+    try {
+      const token = localStorage.getItem('token') || '';
+      const tenantSlug = getActiveTenantSlug();
+      const res = await fetch(`${API_BASE}/student-master/${studentId}/photo?tenant=${tenantSlug}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'x-tenant-slug': tenantSlug,
+        },
+        body: JSON.stringify({ photoUrl: photoDataUrl }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const nextUrl = json.photoUrl || photoDataUrl;
+        setStudents((prev) =>
+          prev.map((s) => (s.id === studentId ? { ...s, photo_url: nextUrl, photoUrl: nextUrl } : s))
+        );
+        setViewStudent((prev: any) =>
+          prev && prev.id === studentId ? { ...prev, photoUrl: nextUrl, photo_url: nextUrl } : prev
+        );
+        if (editModeId === studentId) {
+          setFormData((prev) => ({ ...prev, photoUrl: nextUrl }));
+        }
+        showToast('success', 'Student profile picture updated successfully.');
+      } else {
+        showToast('error', json.message || 'Failed to update student profile picture.');
+      }
+    } catch (err: any) {
+      showToast('error', err?.message || 'Network error while updating profile picture.');
     }
   };
 
@@ -1332,16 +1555,17 @@ export default function StudentMasterPage() {
       });
 
       // Fields that are strictly required (do not delete if empty)
-      const mandatoryFields = [
-        'collegeId',
-        'collegeName',
-        'courseId',
-        'courseCode',
-        'firstName',
-        'lastName',
-        'gender',
-        'dob'
-      ];
+      const mandatoryFields = editModeId
+        ? ['collegeId', 'courseId', 'firstName']
+        : [
+            'collegeId',
+            'collegeName',
+            'courseId',
+            'courseCode',
+            'firstName',
+            'gender',
+            'dob',
+          ];
 
       // Delete optional fields if they are empty strings, null, or undefined so class-validator ignores them
       Object.keys(payload).forEach((key) => {
@@ -1406,14 +1630,18 @@ export default function StudentMasterPage() {
         showToast('error', 'Please select a College and Course to continue.');
         return false;
       }
-      if (!formData.sessionId || !formData.batchId) {
+      if (!editModeId && (!formData.sessionId || !formData.batchId)) {
         showToast('error', 'Please select an Academic Session and Batch.');
         return false;
       }
     }
     if (step === 2) {
-      if (!formData.firstName || !formData.lastName || !formData.mobileNumber) {
-        showToast('error', 'First Name, Last Name and Mobile Number are required.');
+      if (!formData.firstName) {
+        showToast('error', 'First Name is required.');
+        return false;
+      }
+      if (!editModeId && !formData.mobileNumber) {
+        showToast('error', 'Mobile Number is required.');
         return false;
       }
     }
@@ -1820,373 +2048,6 @@ export default function StudentMasterPage() {
       });
     } finally {
       setSyncing(false);
-    }
-  };
-
-  // Download official Excel/CSV Sample Template for Student Bulk Import
-  const handleDownloadStudentSampleFormat = async () => {
-    const slug = getActiveTenantSlug() || 'college';
-    try {
-      const token = localStorage.getItem('token') || '';
-      const res = await fetch(`${API_BASE}/student-master/import-template?tenant=${slug}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `student_import_template_${slug}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        return;
-      }
-    } catch (err) {
-      console.warn('Backend xlsx template download fallback to CSV:', err);
-    }
-
-    const headers = [
-      'registration_no',
-      'roll_no',
-      'first_name',
-      'middle_name',
-      'last_name',
-      'email',
-      'phone',
-      'gender',
-      'dob',
-      'blood_group',
-      'college_code',
-      'course_code',
-      'branch_code',
-      'batch_year',
-      'residency_type',
-      'father_name',
-      'father_mobile',
-      'mother_name',
-      'permanent_address',
-      'city',
-      'state',
-      'pincode',
-    ];
-
-    const currentCourse = allCourses[0]?.course_cd || allCourses[0]?.code || '1';
-    const currentBranch = allBranches[0]?.branch_cd || allBranches[0]?.code || '1';
-    const currentBatch = allBatches[0]?.batch_cd || allBatches[0]?.year || '2025';
-
-    const sampleRows = [
-      [
-        '20250001',
-        '25001',
-        'Aarav',
-        'Kumar',
-        'Sharma',
-        `aarav.sharma@${slug}.mederp.app`,
-        '9876543210',
-        'Male',
-        '2004-05-15',
-        'B+',
-        importTargetCollege || '1',
-        currentCourse,
-        currentBranch,
-        String(currentBatch),
-        'Day Scholar',
-        'Rajesh Sharma',
-        '9876543219',
-        'Sunita Sharma',
-        '123 University Campus Road',
-        'City',
-        'State',
-        '110001',
-      ],
-      [
-        '20250002',
-        '25002',
-        'Ananya',
-        '',
-        'Verma',
-        `ananya.verma@${slug}.mederp.app`,
-        '9876543211',
-        'Female',
-        '2005-02-20',
-        'O+',
-        importTargetCollege || '1',
-        currentCourse,
-        currentBranch,
-        String(currentBatch),
-        'Hosteller',
-        'Sanjay Verma',
-        '9876543218',
-        'Meena Verma',
-        '45 Central Avenue',
-        'City',
-        'State',
-        '110002',
-      ],
-    ];
-
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [
-        headers.join(','),
-        ...sampleRows.map((e) =>
-          e.map((cell) => `"${String(cell || '').replace(/"/g, '""')}"`).join(',')
-        ),
-      ].join('\n');
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Student_Bulk_Import_${slug}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // Robust CSV parser supporting quotes, commas, and multiline values
-  const parseCSVText = (text: string): string[][] => {
-    const rows: string[][] = [];
-    let currentRow: string[] = [];
-    let currentCell = '';
-    let insideQuotes = false;
-
-    for (let i = 0; i < text.length; i++) {
-      const char = text[i];
-      const nextChar = text[i + 1];
-
-      if (char === '"') {
-        if (insideQuotes && nextChar === '"') {
-          currentCell += '"';
-          i++;
-        } else {
-          insideQuotes = !insideQuotes;
-        }
-      } else if (char === ',' && !insideQuotes) {
-        currentRow.push(currentCell.trim());
-        currentCell = '';
-      } else if ((char === '\r' || char === '\n') && !insideQuotes) {
-        if (char === '\r' && nextChar === '\n') i++;
-        currentRow.push(currentCell.trim());
-        if (currentRow.some((c) => c !== '')) {
-          rows.push(currentRow);
-        }
-        currentRow = [];
-        currentCell = '';
-      } else {
-        currentCell += char;
-      }
-    }
-    if (currentCell || currentRow.length > 0) {
-      currentRow.push(currentCell.trim());
-      if (currentRow.some((c) => c !== '')) {
-        rows.push(currentRow);
-      }
-    }
-    return rows;
-  };
-
-  // Handle uploaded spreadsheet file
-  const handleStudentFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setImportFileName(file.name);
-    setImportResult(null);
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const text = event.target?.result as string;
-        const rawRows = parseCSVText(text);
-
-        if (rawRows.length < 2) {
-          alert('File contains no data rows. Header row + at least 1 record required.');
-          return;
-        }
-
-        const rawHeaders = rawRows[0].map((h) => h.toLowerCase().trim().replace(/[\s_-]+/g, ''));
-        const dataRows = rawRows.slice(1);
-
-        const getIdx = (...keys: string[]) => {
-          for (const k of keys) {
-            const normalized = k.toLowerCase().replace(/[\s_-]+/g, '');
-            const idx = rawHeaders.findIndex((h) => h === normalized || h.includes(normalized));
-            if (idx !== -1) return idx;
-          }
-          return -1;
-        };
-
-        const regNoIdx = getIdx('registrationno', 'regno', 'registration_no', 'reg_no', 'enrollmentno');
-        const rollNoIdx = getIdx('rollno', 'roll_no', 'rollnumber', 'roll');
-        const firstNameIdx = getIdx('firstname', 'first_name', 'fname');
-        const middleNameIdx = getIdx('middlename', 'middle_name', 'mname');
-        const lastNameIdx = getIdx('lastname', 'last_name', 'lname', 'surname');
-        const nameIdx = getIdx('name', 'studentname', 'fullname');
-        const emailIdx = getIdx('email', 'emailaddress', 'mail');
-        const phoneIdx = getIdx('phone', 'mobile', 'mobilenumber', 'contact');
-        const genderIdx = getIdx('gender', 'sex');
-        const dobIdx = getIdx('dob', 'dateofbirth', 'birthdate');
-        const bloodGroupIdx = getIdx('bloodgroup', 'blood_group', 'bg');
-        const collegeIdx = getIdx('collegecode', 'college_code', 'collegeid', 'colgcd');
-        const courseIdx = getIdx('coursecode', 'course_code', 'courseid', 'coursecd');
-        const branchIdx = getIdx('branchcode', 'branch_code', 'branchid', 'branchcd');
-        const batchIdx = getIdx('batchyear', 'batch_year', 'batchcode', 'batch_code', 'batchcd');
-        const residencyIdx = getIdx('residencytype', 'residency_type', 'residency');
-        const fatherNameIdx = getIdx('fathername', 'father_name', 'father');
-        const fatherMobileIdx = getIdx('fathermobile', 'father_mobile');
-        const motherNameIdx = getIdx('mothername', 'mother_name', 'mother');
-        const addressIdx = getIdx('permanentaddress', 'permanent_address', 'address');
-        const cityIdx = getIdx('city', 'permanentcity');
-        const stateIdx = getIdx('state', 'permanentstate');
-        const pincodeIdx = getIdx('pincode', 'permanentpincode', 'pin');
-
-        const parsed = dataRows.map((r, i) => {
-          const regNo = regNoIdx !== -1 ? r[regNoIdx] || '' : '';
-          const rollNo = rollNoIdx !== -1 ? r[rollNoIdx] || '' : '';
-          const firstName = firstNameIdx !== -1 ? r[firstNameIdx] || '' : '';
-          const middleName = middleNameIdx !== -1 ? r[middleNameIdx] || '' : '';
-          const lastName = lastNameIdx !== -1 ? r[lastNameIdx] || '' : '';
-          let name = nameIdx !== -1 ? r[nameIdx] || '' : '';
-          if (!name && (firstName || lastName)) {
-            name = `${firstName} ${middleName ? middleName + ' ' : ''}${lastName}`.trim();
-          }
-
-          const email = emailIdx !== -1 ? r[emailIdx] || '' : '';
-          const phone = phoneIdx !== -1 ? r[phoneIdx] || '' : '';
-          const gender = genderIdx !== -1 ? r[genderIdx] || 'Male' : 'Male';
-          const dob = dobIdx !== -1 ? r[dobIdx] || '' : '';
-          const bloodGroup = bloodGroupIdx !== -1 ? r[bloodGroupIdx] || '' : '';
-          const collegeCode = collegeIdx !== -1 && r[collegeIdx] ? r[collegeIdx] : importTargetCollege;
-          const courseCode = courseIdx !== -1 && r[courseIdx] ? r[courseIdx] : importTargetCourse;
-          const branchCode = branchIdx !== -1 && r[branchIdx] ? r[branchIdx] : importTargetBranch;
-          const batchCode = batchIdx !== -1 && r[batchIdx] ? r[batchIdx] : importTargetBatch;
-          const residencyType = residencyIdx !== -1 && r[residencyIdx] ? r[residencyIdx] : 'Day Scholar';
-          const fatherName = fatherNameIdx !== -1 ? r[fatherNameIdx] || '' : '';
-          const fatherMobile = fatherMobileIdx !== -1 ? r[fatherMobileIdx] || '' : '';
-          const motherName = motherNameIdx !== -1 ? r[motherNameIdx] || '' : '';
-          const permanentAddress = addressIdx !== -1 ? r[addressIdx] || '' : '';
-          const city = cityIdx !== -1 ? r[cityIdx] || '' : '';
-          const state = stateIdx !== -1 ? r[stateIdx] || '' : '';
-          const pincode = pincodeIdx !== -1 ? r[pincodeIdx] || '' : '';
-
-          const isValid = Boolean(name || firstName || rollNo || regNo);
-
-          return {
-            rowNum: i + 1,
-            registrationNo: regNo,
-            rollNo,
-            firstName: firstName || (name ? name.split(' ')[0] : `Student`),
-            middleName,
-            lastName: lastName || (name ? name.split(' ').slice(1).join(' ') : `${i + 1}`),
-            name: name || `${firstName} ${lastName}`.trim() || `Student ${i + 1}`,
-            emailAddress: email || (regNo ? `${regNo.toLowerCase()}@srms.ac.in` : ''),
-            mobileNumber: phone,
-            gender,
-            dob: dob || '2004-01-01',
-            bloodGroup,
-            collegeId: collegeCode,
-            courseId: courseCode,
-            courseCode,
-            branchId: branchCode,
-            batchId: batchCode,
-            batchCode,
-            residencyType,
-            fatherName,
-            fatherMobile,
-            motherName,
-            permanentAddress1: permanentAddress,
-            permanentCity: city,
-            permanentState: state,
-            permanentPincode: pincode,
-            isValid,
-          };
-        });
-
-        setImportParsedRows(parsed);
-      } catch (err) {
-        console.error('Failed to parse spreadsheet file', err);
-        alert('Could not parse the uploaded file. Please verify CSV formatting.');
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  // Submit Bulk Student Records to Backend PostgreSQL API
-  const handleExecuteBulkStudentImport = async () => {
-    if (!importParsedRows.length) {
-      alert('Please upload a file with student rows first.');
-      return;
-    }
-
-    setImportingBulk(true);
-    setImportResult(null);
-
-    try {
-      const token = localStorage.getItem('token') || '';
-      const targetColObj = colleges.find((c) => c.code === importTargetCollege || c.colg_cd === importTargetCollege || c.slug === importTargetCollege || c.id === importTargetCollege);
-      const tenantSlug = targetColObj?.slug || getActiveTenantSlug() || 'srms-cet-bareilly';
-
-      const payload = {
-        students: importParsedRows.map((r) => ({
-          collegeId: targetColObj?.code || importTargetCollege,
-          collegeName: targetColObj?.name || 'SRMS CET Bareilly',
-          courseId: r.courseId || importTargetCourse,
-          courseCode: r.courseCode || importTargetCourse,
-          branchId: r.branchId || importTargetBranch,
-          batchId: r.batchId || importTargetBatch,
-          batchCode: r.batchCode || importTargetBatch,
-          residencyType: r.residencyType || 'Day Scholar',
-          registrationNo: r.registrationNo || undefined,
-          rollNo: r.rollNo || undefined,
-          firstName: r.firstName,
-          middleName: r.middleName || undefined,
-          lastName: r.lastName,
-          name: r.name,
-          emailAddress: r.emailAddress,
-          mobileNumber: r.mobileNumber,
-          gender: r.gender,
-          dob: r.dob,
-          bloodGroup: r.bloodGroup || undefined,
-          fatherName: r.fatherName || undefined,
-          fatherMobile: r.fatherMobile || undefined,
-          motherName: r.motherName || undefined,
-          permanentAddress1: r.permanentAddress1 || undefined,
-          permanentCity: r.permanentCity || undefined,
-          permanentState: r.permanentState || undefined,
-          permanentPincode: r.permanentPincode || undefined,
-        })),
-      };
-
-      const res = await fetch(`${API_BASE}/student-master/bulk?tenant=${tenantSlug}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const json = await res.json();
-      if (res.ok) {
-        setImportResult({
-          success: true,
-          total: json.total || importParsedRows.length,
-          createdCount: json.createdCount || json.created?.length || 0,
-          updatedCount: json.updatedCount || 0,
-          failedCount: json.failedCount || json.failed?.length || 0,
-          failed: json.failed || [],
-        });
-        fetchStudents();
-      } else {
-        alert(json.message || 'Failed to import student records.');
-      }
-    } catch (err: any) {
-      console.error('Bulk import error', err);
-      alert(`Network error during bulk import: ${err.message}`);
-    } finally {
-      setImportingBulk(false);
     }
   };
 
@@ -2785,20 +2646,7 @@ export default function StudentMasterPage() {
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsExcelImportModalOpen(true);
-                    setImportParsedRows([]);
-                    setImportFileName('');
-                    setImportResult(null);
-                    const targetCol = selectedCollege !== 'all' ? selectedCollege.replace(/['"]/g, '') : (colleges[0]?.code || colleges[0]?.colg_cd || colleges[0]?.slug || '1');
-                    const targetCrs = selectedCourse !== 'all' ? selectedCourse.replace(/['"]/g, '') : (allCourses[0]?.course_cd || allCourses[0]?.code || '1');
-                    const targetBr = selectedBranch !== 'all' ? selectedBranch.replace(/['"]/g, '') : (allBranches[0]?.branch_cd || allBranches[0]?.code || '1');
-                    const targetBat = selectedBatch !== 'all' ? selectedBatch.replace(/['"]/g, '') : (allBatches[0]?.batch_cd || allBatches[0]?.code || '2025');
-                    setImportTargetCollege(targetCol);
-                    setImportTargetCourse(targetCrs);
-                    setImportTargetBranch(targetBr);
-                    setImportTargetBatch(targetBat);
-                  }}
+                  onClick={() => setIsExcelImportModalOpen(true)}
                   className="h-7.5 py-1 px-2.5 rounded-lg font-extrabold text-[10.5px] bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white border border-emerald-500 shadow-xs flex items-center gap-1 shrink-0 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
                   title="Import Bulk Students from Excel / CSV spreadsheet"
                 >
@@ -3369,24 +3217,35 @@ export default function StudentMasterPage() {
 
               {/* Stepper Wizard Indicator */}
               <div className="flex items-center justify-between w-full max-w-2xl mx-auto mb-8 px-4">
-                {[1, 2, 3, 4, 5, 6].map((step, idx) => (
-                  <div key={step} className="flex-1 flex items-center">
-                    <div className="flex flex-col items-center">
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all ${currentStep === step
-                        ? 'bg-indigo-600 text-slate-900 dark:text-white ring-4 ring-indigo-500/30'
-                        : currentStep > step
-                          ? 'bg-emerald-500 text-slate-900 dark:text-white font-black'
-                          : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
-                        }`}>
-                        {currentStep > step ? 'âœ“' : step}
+                {[1, 2, 3, 4, 5, 6].map((step, idx) => {
+                  const canJump = Boolean(editModeId) || step < currentStep;
+                  return (
+                    <div key={step} className="flex-1 flex items-center">
+                      <div className="flex flex-col items-center">
+                        <button
+                          type="button"
+                          disabled={!canJump && currentStep !== step}
+                          onClick={() => {
+                            if (canJump) setCurrentStep(step);
+                          }}
+                          title={canJump ? `Jump to Step ${step}` : undefined}
+                          className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all ${canJump ? 'cursor-pointer hover:scale-105' : 'cursor-default'} ${currentStep === step
+                            ? 'bg-indigo-600 text-slate-900 dark:text-white ring-4 ring-indigo-500/30'
+                            : currentStep > step
+                              ? 'bg-emerald-500 text-slate-900 dark:text-white font-black'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                            }`}
+                        >
+                          {currentStep > step ? '✓' : step}
+                        </button>
                       </div>
+                      {idx < 5 && (
+                        <div className={`flex-1 h-0.5 mx-2 transition-all ${currentStep > step ? 'bg-emerald-500' : 'bg-slate-200 dark:bg-slate-800'
+                          }`} />
+                      )}
                     </div>
-                    {idx < 5 && (
-                      <div className={`flex-1 h-0.5 mx-2 transition-all ${currentStep > step ? 'bg-emerald-500' : 'bg-slate-200 dark:bg-slate-800'
-                        }`} />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Step Forms */}
@@ -3405,9 +3264,12 @@ export default function StudentMasterPage() {
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors"
                         >
                           <option value="">Select College</option>
-                          {colleges.map((c) => (
-                            <option key={c.id} value={c.code}>[#{c.code || '1'}] {c.name}</option>
-                          ))}
+                          {colleges.map((c) => {
+                            const cVal = c.code || c.colg_cd || c.slug || c.id;
+                            return (
+                              <option key={c.id} value={cVal}>[#{cVal}] {c.name}</option>
+                            );
+                          })}
                         </select>
                       </div>
 
@@ -3420,6 +3282,12 @@ export default function StudentMasterPage() {
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors disabled:opacity-50"
                         >
                           <option value="">{metadataLoading ? 'Loading courses...' : 'Select Course'}</option>
+                          {formData.courseId &&
+                            !filteredCourses.some((c) => String(c.course_cd || c.code) === String(formData.courseId)) && (
+                              <option value={formData.courseId}>
+                                [#{formData.courseId}] {formData.courseCode || formData.courseId}
+                              </option>
+                            )}
                           {filteredCourses.map((c) => (
                             <option key={c.id} value={c.course_cd || c.code}>[#{c.course_cd || c.code}] {c.name}</option>
                           ))}
@@ -3435,6 +3303,12 @@ export default function StudentMasterPage() {
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors disabled:opacity-50"
                         >
                           <option value="">{metadataLoading ? 'Loading sessions...' : 'Select Academic Session'}</option>
+                          {formData.sessionId &&
+                            !filteredSessions.some((s) => String(s.session_cd || s.code || s.name) === String(formData.sessionId)) && (
+                              <option value={formData.sessionId}>
+                                [#{formData.sessionId}] {formData.academicSession || formData.sessionId}
+                              </option>
+                            )}
                           {filteredSessions.map((s) => {
                             const val = s.session_cd || s.code || s.name;
                             return (
@@ -3453,10 +3327,16 @@ export default function StudentMasterPage() {
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors disabled:opacity-50"
                         >
                           <option value="">{metadataLoading ? 'Loading batches...' : (!formData.courseId ? 'Select Course First' : 'Select Batch')}</option>
+                          {formData.batchId &&
+                            !filteredBatches.some((b) => String(b.batch_cd || b.code || String(b.year)) === String(formData.batchId)) && (
+                              <option value={formData.batchId}>
+                                [#{formData.batchId}] {formData.batchCode || formData.batchId}
+                              </option>
+                            )}
                           {filteredBatches.map((b) => {
                             const val = b.batch_cd || b.code || String(b.year);
                             return (
-                              <option key={b.id || val} value={val}>[#{val}] {b.code} ({b.year})</option>
+                              <option key={b.id || val} value={val}>[#{val}] {b.name || `${b.year} Batch`} ({b.year})</option>
                             );
                           })}
                         </select>
@@ -3471,6 +3351,10 @@ export default function StudentMasterPage() {
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors disabled:opacity-50"
                         >
                           <option value="">{metadataLoading ? 'Loading branches...' : (!formData.courseId ? 'Select Course First' : 'Select Branch (Optional)')}</option>
+                          {formData.branchId &&
+                            !formFilteredBranches.some((b) => String(b.branch_cd || b.code) === String(formData.branchId)) && (
+                              <option value={formData.branchId}>[#{formData.branchId}] Branch {formData.branchId}</option>
+                            )}
                           {formFilteredBranches.map((b) => {
                             const val = b.branch_cd || b.code;
                             return (
@@ -3489,6 +3373,10 @@ export default function StudentMasterPage() {
                           onChange={(e) => setFormData({ ...formData, professionalPhase: e.target.value })}
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors"
                         >
+                          {formData.professionalPhase &&
+                            !(allProfessionals || []).some((p) => p.name === formData.professionalPhase) && (
+                              <option value={formData.professionalPhase}>{formData.professionalPhase}</option>
+                            )}
                           {allProfessionals && allProfessionals.length > 0 ? (
                             allProfessionals.map((p) => (
                               <option key={p.id} value={p.name}>{p.name}</option>
@@ -3585,6 +3473,7 @@ export default function StudentMasterPage() {
                       <div className="relative flex-shrink-0">
                         {formData.photoUrl ? (
                           <img
+                            key={formData.photoUrl}
                             src={formData.photoUrl}
                             alt="Student Photo"
                             className="w-24 h-28 rounded-xl object-cover border-2 border-[#5B4BFF] shadow-lg shadow-indigo-500/20 bg-slate-800"
@@ -4188,13 +4077,24 @@ export default function StudentMasterPage() {
                   Cancel
                 </button>
                 {currentStep < 6 ? (
-                  <button
-                    type="button"
-                    onClick={handleNextStep}
-                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 font-bold text-xs text-slate-900 dark:text-white shadow-md shadow-indigo-600/10 transition-colors"
-                  >
-                    Next Step
-                  </button>
+                  <>
+                    {editModeId && (
+                      <button
+                        type="button"
+                        onClick={handleFormSubmit}
+                        className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-700 hover:to-teal-600 font-black text-xs text-white shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                      >
+                        ✓ Save Changes
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleNextStep}
+                      className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 font-bold text-xs text-white shadow-md shadow-indigo-600/10 transition-colors cursor-pointer"
+                    >
+                      Next Step
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -4225,20 +4125,50 @@ export default function StudentMasterPage() {
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0F172A]/90 backdrop-blur-md flex-shrink-0">
               <div className="flex items-center gap-4">
-                {((viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url) ? (
-                  <img
-                    src={(viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url}
-                    alt={viewStudent?.name || students[viewStudentIdx]?.name}
-                    className="w-12 h-12 rounded-xl object-cover border-2 border-[#F36C21] shadow-md"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                      const fb = (e.target as HTMLElement).parentElement?.querySelector('.drawer-avatar-fallback') as HTMLElement;
-                      if (fb) fb.style.display = 'flex';
-                    }}
-                  />
-                ) : null}
-                <div className={`w-12 h-12 rounded-xl bg-gradient-to-br from-[#F36C21] to-amber-500 flex items-center justify-center text-white font-black text-xl shadow-md drawer-avatar-fallback ${((viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url) ? 'hidden' : ''}`}>
-                  {(viewStudent?.name || students[viewStudentIdx]?.name)?.charAt(0) || '?'}
+                <div className="relative group shrink-0">
+                  {((viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url) ? (
+                    <img
+                      key={(viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url}
+                      src={(viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url}
+                      alt={viewStudent?.name || students[viewStudentIdx]?.name}
+                      className="w-12 h-12 rounded-xl object-cover border-2 border-[#F36C21] shadow-md"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                        const fb = (e.target as HTMLElement).parentElement?.querySelector('.drawer-avatar-fallback') as HTMLElement;
+                        if (fb) fb.style.display = 'flex';
+                      }}
+                    />
+                  ) : null}
+                  <div className={`w-12 h-12 rounded-xl bg-gradient-to-br from-[#F36C21] to-amber-500 flex items-center justify-center text-white font-black text-xl shadow-md drawer-avatar-fallback ${((viewStudent || students[viewStudentIdx])?.photoUrl || (viewStudent || students[viewStudentIdx] as any)?.photo_url) ? 'hidden' : ''}`}>
+                    {(viewStudent?.name || students[viewStudentIdx]?.name)?.charAt(0) || '?'}
+                  </div>
+                  <label
+                    title="Update Profile Picture"
+                    className="absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full bg-[#5B4BFF] hover:bg-[#4B3CE0] text-white flex items-center justify-center text-[11px] shadow-md border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-110"
+                  >
+                    <span>📷</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/jpg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        if (file.size > 5 * 1024 * 1024) {
+                          showToast('error', 'Profile picture must be under 5MB.');
+                          return;
+                        }
+                        const targetId = (viewStudent || students[viewStudentIdx])?.id;
+                        if (!targetId) return;
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                          handleQuickPhotoUpdate(targetId, reader.result as string);
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                  </label>
                 </div>
                 <div>
                   <h2 className="text-base font-black text-slate-900 dark:text-white">
@@ -4264,6 +4194,21 @@ export default function StudentMasterPage() {
                   className="w-8 h-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-[#F36C21] hover:text-[#F36C21] disabled:opacity-30 disabled:cursor-not-allowed transition-all text-sm flex items-center justify-center cursor-pointer shadow-xs"
                   title="Next Student"
                 >›</button>
+                {/* Edit Student */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = (viewStudent || students[viewStudentIdx])?.id;
+                    if (targetId) {
+                      setViewStudent(null);
+                      handleEdit(targetId);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#5B4BFF] hover:bg-[#4B3CE0] text-white text-[11px] font-extrabold rounded-xl transition-all shadow-md cursor-pointer"
+                  title="Edit Student Profile"
+                >
+                  ✏️ Edit
+                </button>
                 {/* Print */}
                 <button
                   onClick={() => {
@@ -4991,369 +4936,20 @@ export default function StudentMasterPage() {
       )}
 
       {/* ══════════════════════════════════════════════════════════════ */}
-      {/* EXCEL / CSV STUDENT BULK IMPORT MODAL POPUP                    */}
+      {/* DYNAMIC BULK IMPORT MODAL (EXCELJS + LIVE 14-COL GRID)          */}
       {/* ══════════════════════════════════════════════════════════════ */}
-      {isExcelImportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white dark:bg-[#1E293B] border border-[#E7EAF3] dark:border-slate-700/80 rounded-[24px] shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-scale-up">
-
-            {/* Header */}
-            <div className="p-6 border-b border-[#E7EAF3] dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-emerald-600/10 via-teal-500/5 to-transparent">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center text-xl shadow-lg shadow-emerald-500/20">
-                  📊
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-[#1B1E28] dark:text-white">
-                    Bulk Import Students (Excel / CSV)
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                    Upload batches of student enrollments with automatic PostgreSQL schema isolation & verification
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsExcelImportModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Scrollable Body */}
-            <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs">
-
-              {/* 1. Destination & Default Assignment Controls */}
-              <div className="p-4.5 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <label className="text-xs font-extrabold uppercase text-[#1B1E28] dark:text-white tracking-wider">
-                      1. Target College & Default Academic Assignment
-                    </label>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
-                      Rows without explicit course/branch/batch will inherit these active selections.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadStudentSampleFormat}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-extrabold text-[11px] border border-emerald-300 dark:border-emerald-700 shrink-0 transition-all cursor-pointer shadow-xs"
-                  >
-                    <span>📥</span>
-                    <span>Download Sample Template</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-                  {/* College */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase">Target College (colg_cd) *</label>
-                    <select
-                      value={importTargetCollege}
-                      onChange={async (e) => {
-                        const newColg = e.target.value;
-                        setImportTargetCollege(newColg);
-                        const foundCol = colleges.find(c => c.code === newColg || c.colg_cd === newColg || c.slug === newColg || c.id === newColg);
-                        if (foundCol?.slug) {
-                          const tData = await loadTenantData(foundCol.slug);
-                          setAllCourses(tData.courses || []);
-                          setAllBranches(tData.branches || []);
-                          setAllBatches(tData.batches || []);
-                          if (tData.courses && tData.courses.length > 0) {
-                            const firstCourse = tData.courses[0].course_cd || tData.courses[0].code;
-                            setImportTargetCourse(firstCourse);
-                            const brs = (tData.branches || []).filter((b: any) => !b.course_cd || String(b.course_cd) === String(firstCourse));
-                            setImportTargetBranch(brs[0]?.branch_cd || brs[0]?.code || tData.branches?.[0]?.branch_cd || '1');
-                          }
-                          if (tData.batches && tData.batches.length > 0) {
-                            setImportTargetBatch(tData.batches[0].batch_cd || tData.batches[0].code || '2025');
-                          }
-                        }
-                      }}
-                      className="w-full h-9 px-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-emerald-500 text-slate-900 dark:text-white cursor-pointer"
-                    >
-                      {colleges && colleges.length > 0 ? (
-                        colleges.map((col) => (
-                          <option key={col.id || col.slug || col.code} value={col.code || col.colg_cd || col.slug || col.id}>
-                            {`[#${col.code || col.colg_cd || col.slug}] ${col.name}`}
-                          </option>
-                        ))
-                      ) : (
-                        <option value={importTargetCollege}>[#{importTargetCollege}] Active Institution</option>
-                      )}
-                    </select>
-                  </div>
-
-                  {/* Course */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase">Default Course (course_cd) *</label>
-                    <select
-                      value={importTargetCourse}
-                      onChange={(e) => {
-                        const newCourse = e.target.value;
-                        setImportTargetCourse(newCourse);
-                        const brs = allBranches.filter((b) => !b.course_cd || String(b.course_cd) === String(newCourse));
-                        if (brs.length > 0) {
-                          setImportTargetBranch(brs[0].branch_cd || brs[0].code || '1');
-                        }
-                      }}
-                      className="w-full h-9 px-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-emerald-500 text-slate-900 dark:text-white cursor-pointer"
-                    >
-                      {allCourses && allCourses.length > 0 ? (
-                        allCourses.map((crs) => (
-                          <option key={crs.id || crs.course_cd || crs.code} value={crs.course_cd || crs.code}>
-                            {`[#${crs.course_cd || crs.code}] ${crs.name}`}
-                          </option>
-                        ))
-                      ) : (
-                        <option value="1">[#1] Core Academic Course</option>
-                      )}
-                    </select>
-                  </div>
-
-                  {/* Branch */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase">Default Branch (branch_cd) *</label>
-                    {(() => {
-                      const matchingBranches = allBranches.filter(
-                        (b) => !b.course_cd || String(b.course_cd) === String(importTargetCourse)
-                      );
-                      const brList = matchingBranches.length > 0 ? matchingBranches : allBranches;
-                      return (
-                        <select
-                          value={importTargetBranch}
-                          onChange={(e) => setImportTargetBranch(e.target.value)}
-                          className="w-full h-9 px-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-emerald-500 text-slate-900 dark:text-white cursor-pointer"
-                        >
-                          {brList && brList.length > 0 ? (
-                            brList.map((br) => (
-                              <option key={br.id || br.branch_cd || br.code} value={br.branch_cd || br.code}>
-                                {`[#${br.branch_cd || br.code}] ${br.name}`}
-                              </option>
-                            ))
-                          ) : (
-                            <option value="1">[#1] Core Branch</option>
-                          )}
-                        </select>
-                      );
-                    })()}
-                  </div>
-
-                  {/* Batch */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase">Default Batch (batch_cd) *</label>
-                    <select
-                      value={importTargetBatch}
-                      onChange={(e) => setImportTargetBatch(e.target.value)}
-                      className="w-full h-9 px-2.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-emerald-500 text-slate-900 dark:text-white cursor-pointer"
-                    >
-                      {allBatches && allBatches.length > 0 ? (
-                        allBatches.map((bat) => (
-                          <option key={bat.id || bat.batch_cd || bat.code} value={bat.batch_cd || bat.code}>
-                            {`[#${bat.batch_cd || bat.code}] ${bat.code || bat.year} Batch`}
-                          </option>
-                        ))
-                      ) : (
-                        <>
-                          <option value="2025">[#2025] 2025 Batch</option>
-                          <option value="2024">[#2024] 2024 Batch</option>
-                          <option value="2023">[#2023] 2023 Batch</option>
-                        </>
-                      )}
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. File Dropzone Area */}
-              <div className="space-y-2">
-                <label className="text-xs font-extrabold uppercase text-[#1B1E28] dark:text-white tracking-wider">
-                  2. Select Spreadsheet File (.csv / .xlsx / .xls)
-                </label>
-
-                <div className="relative border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500 rounded-2xl p-6 text-center transition-all bg-slate-50/50 dark:bg-slate-900/30">
-                  <input
-                    type="file"
-                    accept=".csv, .xlsx, .xls, text/csv, text/plain"
-                    onChange={handleStudentFileSelect}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                  />
-                  <div className="space-y-2 pointer-events-none">
-                    <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-xl font-bold">
-                      📁
-                    </div>
-                    {importFileName ? (
-                      <div>
-                        <p className="font-extrabold text-emerald-600 dark:text-emerald-400 text-sm">
-                          Selected File: {importFileName}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                          {importParsedRows.length} student records parsed and ready for verification
-                        </p>
-                      </div>
-                    ) : (
-                      <div>
-                        <p className="font-bold text-slate-800 dark:text-slate-200">
-                          Click to browse or drag & drop your Excel/CSV file here
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-1">
-                          Supported columns: registration_no, roll_no, first_name, last_name, email, phone, gender, dob, blood_group, father_name, address, city
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Live Preview of Parsed Rows */}
-              {importParsedRows.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-extrabold uppercase text-[#1B1E28] dark:text-white tracking-wider">
-                        3. Records Preview ({importParsedRows.length} Rows)
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
-                        ✓ {importParsedRows.filter((r) => r.isValid).length} Valid
-                      </span>
-                      {importParsedRows.some((r) => !r.isValid) && (
-                        <span className="px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 font-bold text-[10px]">
-                          ✕ {importParsedRows.filter((r) => !r.isValid).length} Incomplete
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Showing up to first 25 records
-                    </span>
-                  </div>
-
-                  <div className="border border-[#E7EAF3] dark:border-slate-800 rounded-xl overflow-hidden max-h-60 overflow-y-auto">
-                    <table className="w-full text-left text-[11px] border-collapse">
-                      <thead className="bg-slate-100/80 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 sticky top-0 font-bold uppercase text-[9px] tracking-wider">
-                        <tr>
-                          <th className="p-2.5 pl-4">Reg No / Roll</th>
-                          <th className="p-2.5">Student Name</th>
-                          <th className="p-2.5">Course & Branch</th>
-                          <th className="p-2.5">Batch</th>
-                          <th className="p-2.5">Contact</th>
-                          <th className="p-2.5">Parent</th>
-                          <th className="p-2.5 pr-4 text-right">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E7EAF3] dark:divide-slate-800 font-medium">
-                        {importParsedRows.slice(0, 25).map((r, i) => (
-                          <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="p-2.5 pl-4 font-mono font-bold text-slate-800 dark:text-white">
-                              {r.registrationNo || <span className="text-[#5B4BFF]">[Auto]</span>}
-                              {r.rollNo ? <span className="text-slate-400 font-normal"> (#{r.rollNo})</span> : ''}
-                            </td>
-                            <td className="p-2.5 font-bold text-slate-900 dark:text-white">
-                              {r.name}
-                            </td>
-                            <td className="p-2.5 text-slate-700 dark:text-slate-300">
-                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold text-[9px]">
-                                Crs {r.courseCode} / Br {r.branchId}
-                              </span>
-                            </td>
-                            <td className="p-2.5 font-mono text-slate-600 dark:text-slate-400 font-bold">
-                              {r.batchCode}
-                            </td>
-                            <td className="p-2.5 font-mono text-slate-500 dark:text-slate-400 text-[10px]">
-                              {r.mobileNumber || r.emailAddress || '—'}
-                            </td>
-                            <td className="p-2.5 text-slate-600 dark:text-slate-400 text-[10px]">
-                              {r.fatherName || '—'}
-                            </td>
-                            <td className="p-2.5 pr-4 text-right">
-                              {r.isValid ? (
-                                <span className="text-emerald-600 font-bold text-[10px]">🟢 Ready</span>
-                              ) : (
-                                <span className="text-red-600 font-bold text-[10px]">🔴 Incomplete</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* 4. Import Results Banner */}
-              {importResult && (
-                <div
-                  className={`p-4 rounded-2xl border ${importResult.success
-                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
-                    : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
-                    } space-y-2 animate-fade-in`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg">{importResult.success ? '🎉' : '⚠️'}</span>
-                    <h4 className="text-xs font-black text-slate-900 dark:text-white">
-                      Bulk Import Process Completed
-                    </h4>
-                  </div>
-                  <div className="grid grid-cols-4 gap-2 pt-1 text-center text-xs">
-                    <div className="p-2 rounded-xl bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-800">
-                      <span className="block text-[9px] text-slate-400 uppercase font-black">Total Processed</span>
-                      <span className="font-black text-slate-900 dark:text-white">{importResult.total}</span>
-                    </div>
-                    <div className="p-2 rounded-xl bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-800">
-                      <span className="block text-[9px] text-emerald-600 uppercase font-black">New Students Created</span>
-                      <span className="font-black text-emerald-600">{importResult.createdCount}</span>
-                    </div>
-                    <div className="p-2 rounded-xl bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-800">
-                      <span className="block text-[9px] text-blue-600 uppercase font-black">Existing Updated</span>
-                      <span className="font-black text-blue-600">{importResult.updatedCount}</span>
-                    </div>
-                    <div className="p-2 rounded-xl bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-800">
-                      <span className="block text-[9px] text-red-500 uppercase font-black">Failed / Skipped</span>
-                      <span className="font-black text-red-500">{importResult.failedCount}</span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-            </div>
-
-            {/* Footer Actions */}
-            <div className="p-4 px-6 border-t border-[#E7EAF3] dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/50">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                💡 Tip: Imported students can be edited anytime via the 6-step wizard or batch-linked via Phase & Group Linker.
-              </span>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsExcelImportModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-200/60 dark:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExecuteBulkStudentImport}
-                  disabled={importingBulk || !importParsedRows.length}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs shadow-lg shadow-emerald-500/20 transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {importingBulk ? (
-                    <>
-                      <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin inline-block" />
-                      <span>Importing & Saving to PostgreSQL...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>🚀</span>
-                      <span>Import & Upsert {importParsedRows.length} Students</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </div>
-      )}
+      <StudentBulkImportModal
+        isOpen={isExcelImportModalOpen}
+        onClose={() => setIsExcelImportModalOpen(false)}
+        apiBase={API_BASE}
+        colleges={colleges}
+        initialCollegeCode={selectedCollege !== 'all' ? selectedCollege.replace(/['"]/g, '') : undefined}
+        initialCourseCode={selectedCourse !== 'all' ? selectedCourse.replace(/['"]/g, '') : undefined}
+        initialBranchCode={selectedBranch !== 'all' ? selectedBranch.replace(/['"]/g, '') : undefined}
+        initialBatchCode={selectedBatch !== 'all' ? selectedBatch.replace(/['"]/g, '') : undefined}
+        activeTenantSlug={getActiveTenantSlug()}
+        onImportSuccess={() => fetchStudents()}
+      />
 
       {/* Admin Bulk Student Delete Confirmation Modal */}
       {isDeleteConfirmOpen && isAdminRole && (

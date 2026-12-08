@@ -1,5 +1,8 @@
 /** @type {import('next').NextConfig} */
 const path = require('path');
+const http = require('http');
+const https = require('https');
+const { PHASE_DEVELOPMENT_SERVER } = require('next/constants');
 const publicApi = (process.env.NEXT_PUBLIC_API_URL || '').trim();
 
 // Dynamically pick host from BACKEND_HOST (no hardcoded IP)
@@ -27,56 +30,73 @@ if (backendBase.includes('localhost:8081')) {
   backendBase = backendBase.replace('localhost:8081', '127.0.0.1:8081');
 }
 
-const isStandalone = process.env.NODE_ENV === 'production' && (process.env.NEXT_OUTPUT_STANDALONE === 'true' || process.env.STANDALONE === 'true');
-const isDockerBuild = process.env.DOCKER_BUILD === 'true' || process.env.NEXT_OUTPUT_STANDALONE === 'true';
-const isLowMemBuild = process.env.LOW_MEM_BUILD === 'true';
-const skipBuildChecks = process.env.SKIP_BUILD_CHECKS === 'true';
+module.exports = (phase) => {
+  // Disable pooled idle keep-alive sockets in Node's global HTTP(S) agents so Next.js rewrites
+  // do not hit ECONNRESET / socket hang up when an upstream closes an idle connection.
+  if (typeof window === 'undefined') {
+    if (!http.globalAgent || http.globalAgent.keepAlive !== false) {
+      http.globalAgent = new http.Agent({ keepAlive: false });
+    }
+    if (!https.globalAgent || https.globalAgent.keepAlive !== false) {
+      https.globalAgent = new https.Agent({ keepAlive: false });
+    }
+  }
 
-const nextConfig = {
-  ...(isStandalone ? { output: 'standalone' } : {}),
-  ...(skipBuildChecks
-    ? {
-        eslint: { ignoreDuringBuilds: true },
-        typescript: { ignoreBuildErrors: true },
-      }
-    : {}),
-  reactStrictMode: true,
-  swcMinify: true,
-  productionBrowserSourceMaps: false,
-  experimental: {
-    optimizePackageImports: ['lucide-react'],
-    webpackBuildWorker: !isDockerBuild && !isLowMemBuild,
-    ...(isLowMemBuild ? { workerThreads: false, cpus: 1 } : {}),
-  },
-  webpack: (config) => {
-    const fs = require('fs');
-    const localShared = path.resolve(__dirname, 'shared/index.ts');
-    const fallbackShared = path.resolve(__dirname, '../shared/dist/index.js');
-    const resolvedShared = fs.existsSync(localShared) ? localShared : fallbackShared;
+  const isDevServer = phase === PHASE_DEVELOPMENT_SERVER;
+  const isStandalone = !isDevServer && process.env.NODE_ENV === 'production' && (process.env.NEXT_OUTPUT_STANDALONE === 'true' || process.env.STANDALONE === 'true');
+  const isDockerBuild = !isDevServer && (process.env.DOCKER_BUILD === 'true' || process.env.NEXT_OUTPUT_STANDALONE === 'true');
+  const isLowMemBuild = process.env.LOW_MEM_BUILD === 'true';
+  const skipBuildChecks = process.env.SKIP_BUILD_CHECKS === 'true';
 
-    config.resolve.alias = {
-      ...config.resolve.alias,
-      '@mederp/shared$': resolvedShared,
-      '@mederp/shared': fs.existsSync(localShared) ? path.resolve(__dirname, 'shared') : path.resolve(__dirname, '../shared/dist'),
-    };
-    return config;
-  },
-  async rewrites() {
-    return [
-      {
-        source: '/api/v1/:path*',
-        destination: rawBackend,
-      },
-      {
-        source: '/api/:path*',
-        destination: rawBackend,
-      },
-      {
-        source: '/uploads/:path*',
-        destination: `${backendBase}/uploads/:path*`,
-      },
-    ];
-  },
+  const nextConfig = {
+    // Isolate next dev artifacts from production next build (.next) so builds never corrupt dev CSS/JS chunks
+    ...(isDevServer ? { distDir: process.env.NEXT_DEV_DIST_DIR || '.next-dev' } : {}),
+    ...(isStandalone ? { output: 'standalone' } : {}),
+    ...(skipBuildChecks
+      ? {
+          eslint: { ignoreDuringBuilds: true },
+          typescript: { ignoreBuildErrors: true },
+        }
+      : {}),
+    reactStrictMode: true,
+    swcMinify: true,
+    productionBrowserSourceMaps: false,
+    experimental: {
+      optimizePackageImports: ['lucide-react'],
+      proxyTimeout: 120000,
+      webpackBuildWorker: !isDockerBuild && !isLowMemBuild,
+      ...(isLowMemBuild ? { workerThreads: false, cpus: 1 } : {}),
+    },
+    webpack: (config) => {
+      const fs = require('fs');
+      const localShared = path.resolve(__dirname, 'shared/index.ts');
+      const fallbackShared = path.resolve(__dirname, '../shared/dist/index.js');
+      const resolvedShared = fs.existsSync(localShared) ? localShared : fallbackShared;
+
+      config.resolve.alias = {
+        ...config.resolve.alias,
+        '@mederp/shared$': resolvedShared,
+        '@mederp/shared': fs.existsSync(localShared) ? path.resolve(__dirname, 'shared') : path.resolve(__dirname, '../shared/dist'),
+      };
+      return config;
+    },
+    async rewrites() {
+      return [
+        {
+          source: '/api/v1/:path*',
+          destination: rawBackend,
+        },
+        {
+          source: '/api/:path*',
+          destination: rawBackend,
+        },
+        {
+          source: '/uploads/:path*',
+          destination: `${backendBase}/uploads/:path*`,
+        },
+      ];
+    },
+  };
+
+  return nextConfig;
 };
-
-module.exports = nextConfig;

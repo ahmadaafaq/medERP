@@ -3,10 +3,21 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { TenantSchemaService } from '../database/tenant-schema.service';
-import * as XLSX from 'xlsx';
 import {
   CreateStudentDto, UpdateStudentDto, BulkLinkProfessionalDto, BulkLinkGroupDto, BulkCreateStudentsDto,
 } from './dto/student-master.dto';
+import {
+  StudentImportCohortDefaults,
+  coerceForColumn,
+  generateStyledStudentImportExcel,
+  getStudentTableColumnTypes,
+  loadTenantMasterLookup,
+  normalizeAcademicMode,
+  normalizeResidencyValue,
+  parseStudentImportSpreadsheet,
+  runInSavepoint,
+  upsertStudentChildRecord,
+} from './student-excel.helper';
 
 @Injectable()
 export class StudentMasterService {
@@ -286,7 +297,10 @@ export class StudentMasterService {
     if (!slug) throw new NotFoundException('Student not found (tenant not resolved)');
     const studentRows = await this.tenantSchemaService.queryInTenant(
       slug,
-      `SELECT * FROM students WHERE id = $1`,
+      `SELECT s.*, u.email AS user_email
+       FROM students s
+       LEFT JOIN users u ON u.id::text = s.user_id::text
+       WHERE s.id = $1`,
       [id],
     );
     if (!studentRows.length) throw new NotFoundException('Student not found');
@@ -314,43 +328,48 @@ export class StudentMasterService {
     const nt = neet[0] || {};
     const par = parents[0] || {};
     const addr = addresses[0] || {};
+    const doc = documents[0] || {};
     const hst = hostel[0] || {};
     const bnk = bank[0] || {};
     const lib = library[0] || {};
     const med = medical[0] || {};
 
-    const nameParts = student.name.split(' ');
+    const nameParts = String(student.name || '').trim().split(/\s+/).filter(Boolean);
     const firstName = nameParts[0] || '';
-    const lastName = nameParts[nameParts.length - 1] || '';
+    const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : '';
     const middleName = nameParts.length > 2 ? nameParts.slice(1, -1).join(' ') : '';
 
     return {
       id: student.id,
+      name: student.name,
+      tenantSlug: slug,
       // Step 1: Academic & College Enrollment
-      collegeId: adm.college_id,
+      collegeId: adm.college_id || slug,
       collegeName: adm.college_name,
-      courseId: adm.course_id,
-      courseCode: adm.course_code,
+      courseId: student.course_cd || adm.course_id || adm.course_code || '',
+      courseCode: adm.course_code || student.course_cd || '',
       professionalId: adm.professional_id,
       professionalPhase: adm.professional_phase,
-      sessionId: adm.session_id,
-      academicSession: adm.academic_session,
-      batchId: adm.batch_id,
-      batchCode: adm.batch_code,
-      branchId: adm.branch_id,
-      residencyType: adm.residency_type,
-      admissionType: adm.admission_type,
+      sessionId: adm.session_id || '',
+      academicSession: adm.academic_session || '',
+      batchId: adm.batch_id || student.batch_cd || adm.batch_code || '',
+      batchCode: adm.batch_code || student.batch_cd || '',
+      branchId: student.branch_id || adm.branch_id || adm.branch_code || '',
+      branchCode: adm.branch_code || '',
+      branchName: adm.branch_name || '',
+      residencyType: adm.residency_type || 'Day Scholar',
+      admissionType: adm.admission_type || 'Government Quota',
       registrationNo: student.registration_no,
       rollNo: student.rollno || '',
       admissionDate: adm.admission_date,
-      photoUrl: student.photo_url || '',
+      photoUrl: student.photo_url || doc.passport_photo_url || '',
       // Step 2: Personal Information
       firstName,
       middleName,
       lastName,
-      gender: 'Male', // Default or fetch if stored
-      dob: '2002-05-15', // Default or fetch if stored
-      bloodGroup: student.blood_group,
+      gender: student.gender || 'Male',
+      dob: student.dob ? String(student.dob).slice(0, 10) : '2002-05-15',
+      bloodGroup: student.blood_group || 'B+',
       nationality: 'Indian',
       religion: 'Hinduism',
       category: 'General',
@@ -359,8 +378,8 @@ export class StudentMasterService {
       panNo: '',
       passportNo: '',
       maritalStatus: 'Single',
-      mobileNumber: student.phone,
-      emailAddress: student.email || '',
+      mobileNumber: student.mobile_number || student.phone || '',
+      emailAddress: student.user_email || '',
       // Step 3: Parents & Addresses
       fatherName: par.father_name,
       fatherOccupation: par.father_occupation,
@@ -493,29 +512,55 @@ export class StudentMasterService {
         }
       }
 
-      // 2. Create matching user record in users table for student login (default password = registration/roll number)
-      const studentEmail = dto.emailAddress?.trim() || `${regNo.toLowerCase()}@${slug}.mederp.app`;
-      const initialPassword = String(regNo || dto.rollNo || '').trim() || 'Student@123';
-      const defaultHash = await bcrypt.hash(initialPassword, 12);
-      const userRows = await runner.query(
-        `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
-         VALUES ($1, $2, 'STUDENT', true, true)
-         ON CONFLICT (email) DO UPDATE SET is_active = true
-         RETURNING id`,
-        [studentEmail.toLowerCase(), defaultHash],
+      // 2. Create or link matching user record in users table without relying on ON CONFLICT (email)
+      const studentEmail = (dto.emailAddress?.trim() || `${regNo.toLowerCase()}@${slug}.mederp.app`).toLowerCase();
+      const existingAutoUser = await runner.query(
+        `SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+        [studentEmail],
       );
-      const userId = userRows[0]?.id;
+      let userId = existingAutoUser[0]?.id;
+      if (userId) {
+        await runner.query(`UPDATE users SET is_active = true WHERE id = $1`, [userId]);
+      } else {
+        const initialPassword = String(regNo || dto.rollNo || '').trim() || 'Student@123';
+        const defaultHash = await bcrypt.hash(initialPassword, 12);
+        const userRows = await runner.query(
+          `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
+           VALUES ($1, $2, 'STUDENT', true, true)
+           RETURNING id`,
+          [studentEmail, defaultHash],
+        );
+        userId = userRows[0]?.id;
+      }
+
+      const colTypes = await getStudentTableColumnTypes(this.dataSource, slug);
+      const lookup = await loadTenantMasterLookup(this.dataSource, slug, {
+        collegeCode: dto.collegeId,
+        courseCode: dto.courseCode || dto.courseId,
+        branchCode: dto.branchId,
+        batchCode: dto.batchCode || dto.batchId,
+      });
+
+      const courseObj = lookup.findCourse(dto.courseCode || dto.courseId);
+      const branchObj = lookup.findBranch(dto.branchId, dto.courseCode || dto.courseId);
+      const batchObj = lookup.findBatch(dto.batchCode || dto.batchId, dto.courseCode || dto.courseId);
 
       // 3. Clean batch code (e.g. normalize B2024-C4-1 or 2024 to "2024 Batch")
-      let cleanBatchCode = dto.batchCode || null;
+      let cleanBatchCode = batchObj?.name || dto.batchCode || null;
       if (cleanBatchCode) {
         const matchYear = cleanBatchCode.match(/20\d\d/);
         if (matchYear) cleanBatchCode = `${matchYear[0]} Batch`;
       }
-      const rawBatchYear = (dto.batchCode || dto.batchId || '').match(/20\d\d/)?.[0] || dto.academicSession?.match(/\d{4}/)?.[0] || '2025';
+      const rawBatchYear =
+        String(batchObj?.year || '').match(/20\d\d/)?.[0] ||
+        (dto.batchCode || dto.batchId || '').match(/20\d\d/)?.[0] ||
+        dto.academicSession?.match(/\d{4}/)?.[0] ||
+        '2025';
+      const resolvedCourseCd = String(courseObj?.course_cd || courseObj?.code || dto.courseCode || dto.courseId || '1').trim();
+      const resolvedBranchCd = String(branchObj?.branch_cd || branchObj?.code || dto.branchId || '').trim() || null;
 
       // 4. Insert into students table with linked user_id, course_cd, batch_cd, branch_id, gender, and contact
-      const name = `${dto.firstName} ${dto.middleName ? dto.middleName + ' ' : ''}${dto.lastName}`.trim();
+      const name = [dto.firstName, dto.middleName, dto.lastName].filter((p) => Boolean(String(p || '').trim())).join(' ').trim() || regNo;
       const studentRows = await runner.query(
         `INSERT INTO students (
            user_id, name, rollno, registration_no, is_active, phone, blood_group, photo_url,
@@ -529,40 +574,69 @@ export class StudentMasterService {
           dto.mobileNumber || null,
           dto.bloodGroup || null,
           dto.photoUrl || null,
-          dto.courseCode || dto.courseId || null,
-          rawBatchYear,
-          dto.branchId || null,
+          resolvedCourseCd,
+          String(batchObj?.batch_cd || batchObj?.code || rawBatchYear),
+          coerceForColumn(dto.branchId || resolvedBranchCd, colTypes.students?.branch_id, branchObj?.id),
           dto.gender || 'Male',
           dto.mobileNumber || null,
-          rawBatchYear,
+          coerceForColumn(rawBatchYear, colTypes.students?.admission_year),
         ],
       );
       const studentId = studentRows[0].id;
 
       // 5. Insert into student_admissions
-      await runner.query(
-        `INSERT INTO student_admissions (
-           student_id, college_id, college_name, course_id, course_code, professional_id, professional_phase,
-           session_id, academic_session, batch_id, batch_code, branch_id, residency_type, admission_type, admission_date
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-        [
-          studentId,
-          dto.collegeId,
-          dto.collegeName,
-          dto.courseId,
-          dto.courseCode,
-          dto.professionalId || null,
-          dto.professionalPhase || null,
-          dto.sessionId || null,
-          dto.academicSession || null,
-          dto.batchId || null,
-          cleanBatchCode,
-          dto.branchId || null,
-          dto.residencyType || null,
-          dto.admissionType || null,
-          dto.admissionDate ? new Date(dto.admissionDate) : null,
-        ],
-      );
+      const hasBrCols = Boolean(colTypes.student_admissions?.branch_code);
+      if (hasBrCols) {
+        await runner.query(
+          `INSERT INTO student_admissions (
+             student_id, college_id, college_name, course_id, course_code, professional_id, professional_phase,
+             session_id, academic_session, batch_id, batch_code, branch_id, branch_code, branch_name, residency_type, admission_type, admission_date
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+          [
+            studentId,
+            coerceForColumn(dto.collegeId, colTypes.student_admissions?.college_id, lookup.matchCollege?.id || lookup.tenant?.id),
+            dto.collegeName || lookup.resolvedCollegeName,
+            coerceForColumn(dto.courseId, colTypes.student_admissions?.course_id, courseObj?.id),
+            resolvedCourseCd,
+            dto.professionalId || null,
+            dto.professionalPhase || null,
+            coerceForColumn(dto.sessionId, colTypes.student_admissions?.session_id),
+            dto.academicSession || null,
+            coerceForColumn(dto.batchId, colTypes.student_admissions?.batch_id, batchObj?.id),
+            cleanBatchCode,
+            coerceForColumn(dto.branchId, colTypes.student_admissions?.branch_id, branchObj?.id),
+            resolvedBranchCd,
+            branchObj?.name || null,
+            dto.residencyType || null,
+            dto.admissionType || null,
+            dto.admissionDate ? new Date(dto.admissionDate) : null,
+          ],
+        );
+      } else {
+        await runner.query(
+          `INSERT INTO student_admissions (
+             student_id, college_id, college_name, course_id, course_code, professional_id, professional_phase,
+             session_id, academic_session, batch_id, batch_code, branch_id, residency_type, admission_type, admission_date
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+          [
+            studentId,
+            coerceForColumn(dto.collegeId, colTypes.student_admissions?.college_id, lookup.matchCollege?.id || lookup.tenant?.id),
+            dto.collegeName || lookup.resolvedCollegeName,
+            coerceForColumn(dto.courseId, colTypes.student_admissions?.course_id, courseObj?.id),
+            resolvedCourseCd,
+            dto.professionalId || null,
+            dto.professionalPhase || null,
+            coerceForColumn(dto.sessionId, colTypes.student_admissions?.session_id),
+            dto.academicSession || null,
+            coerceForColumn(dto.batchId, colTypes.student_admissions?.batch_id, batchObj?.id),
+            cleanBatchCode,
+            coerceForColumn(dto.branchId, colTypes.student_admissions?.branch_id, branchObj?.id),
+            dto.residencyType || null,
+            dto.admissionType || null,
+            dto.admissionDate ? new Date(dto.admissionDate) : null,
+          ],
+        );
+      }
 
       // 4. Insert into student_academic_details
       await runner.query(
@@ -761,7 +835,7 @@ export class StudentMasterService {
   }
 
   async updateStudent(tenantSlug: string, id: string, dto: UpdateStudentDto) {
-    const rawSlug = dto.collegeId || tenantSlug;
+    const rawSlug = tenantSlug && tenantSlug !== 'all' ? tenantSlug : (dto.collegeId || tenantSlug);
     let slug = await this.resolveTenantSlug(rawSlug);
     const colleges = await this.dataSource.query(`SELECT slug FROM public.tenants WHERE is_active = true`).catch(() => []);
 
@@ -780,308 +854,332 @@ export class StudentMasterService {
 
     if (!slug) throw new NotFoundException('Tenant not resolved for student update');
     await this.tenantSchemaService.ensureLatestSchema(slug);
+    const colTypes = await getStudentTableColumnTypes(this.dataSource, slug);
+    const lookup = await loadTenantMasterLookup(this.dataSource, slug, {
+      collegeCode: dto.collegeId,
+      courseCode: dto.courseCode || dto.courseId,
+      branchCode: dto.branchId,
+      batchCode: dto.batchCode || dto.batchId,
+    });
+
     const runner = await this.tenantSchemaService.getTenantRunner(slug);
     await runner.startTransaction();
 
     try {
-      const existing = await runner.query(`SELECT id FROM students WHERE id = $1`, [id]);
+      const existing = await runner.query(`SELECT id, user_id FROM students WHERE id = $1`, [id]);
       if (!existing.length) {
         throw new NotFoundException('Student not found');
       }
 
-      // 1. Update core students table
-      const name = `${dto.firstName} ${dto.middleName ? dto.middleName + ' ' : ''}${dto.lastName}`.trim();
-      let cleanBatchCode = dto.batchCode || null;
+      const courseObj = lookup.findCourse(dto.courseCode || dto.courseId);
+      const branchObj = lookup.findBranch(dto.branchId, dto.courseCode || dto.courseId);
+      const batchObj = lookup.findBatch(dto.batchCode || dto.batchId, dto.courseCode || dto.courseId);
+
+      // 1. Update core students table (never write non-existent `email` column on students)
+      const name = [dto.firstName, dto.middleName, dto.lastName].filter((p) => Boolean(String(p || '').trim())).join(' ').trim() || dto.registrationNo || 'Student';
+      let cleanBatchCode = batchObj?.name || dto.batchCode || null;
       if (cleanBatchCode) {
         const matchYear = cleanBatchCode.match(/20\d\d/);
         if (matchYear) cleanBatchCode = `${matchYear[0]} Batch`;
       }
-      const cleanBatchCd = (dto.batchCode || dto.batchId || '').match(/20\d\d/)?.[0] || dto.batchCode || dto.batchId || null;
+      const cleanBatchCd =
+        String(batchObj?.batch_cd || batchObj?.code || '').trim() ||
+        (dto.batchCode || dto.batchId || '').match(/20\d\d/)?.[0] ||
+        dto.batchCode ||
+        dto.batchId ||
+        null;
+      const resolvedCourseCd = String(courseObj?.course_cd || courseObj?.code || dto.courseCode || dto.courseId || '').trim() || null;
+      const resolvedCourseLabel = String(courseObj?.name || dto.courseCode || resolvedCourseCd || '').trim() || null;
+      const resolvedBranchCd = String(branchObj?.branch_cd || branchObj?.code || dto.branchId || '').trim() || null;
+      const resolvedBranchLabel = String(branchObj?.code || resolvedBranchCd || '').trim() || null;
+      const resolvedSessionObj = lookup.findSession(dto.academicSession || dto.sessionId, cleanBatchCode || cleanBatchCd || undefined);
+      const resolvedSessName =
+        dto.academicSession ||
+        (resolvedSessionObj?.name ? String(resolvedSessionObj.name).replace(/\s*Academic Session$/i, '').trim() : null);
+
       await runner.query(
         `UPDATE students
          SET name = $1, rollno = $2, phone = $3, blood_group = $4,
-             photo_url = COALESCE($5, photo_url),
-             email = COALESCE($6, email),
-             course_cd = COALESCE($7, course_cd),
-             batch_cd = COALESCE($8, batch_cd),
-             branch_id = COALESCE($9, branch_id),
-             gender = COALESCE($10, gender),
-             mobile_number = COALESCE($11, mobile_number),
+             photo_url = CASE WHEN $5::text IS NOT NULL THEN NULLIF($5::text, '') ELSE photo_url END,
+             course_cd = COALESCE($6, course_cd),
+             batch_cd = COALESCE($7, batch_cd),
+             branch_id = COALESCE($8, branch_id),
+             gender = COALESCE($9, gender),
+             mobile_number = COALESCE($10, mobile_number),
              updated_at = NOW()
-         WHERE id = $12`,
+         WHERE id = $11`,
         [
           name,
           dto.rollNo || null,
           dto.mobileNumber || null,
           dto.bloodGroup || null,
-          dto.photoUrl || null,
-          dto.emailAddress || null,
-          dto.courseCode || dto.courseId || null,
+          dto.photoUrl !== undefined ? String(dto.photoUrl) : null,
+          resolvedCourseCd,
           cleanBatchCd,
-          dto.branchId || null,
+          coerceForColumn(resolvedBranchCd || dto.branchId, colTypes.students?.branch_id, branchObj?.id),
           dto.gender || null,
           dto.mobileNumber || null,
           id,
         ],
       );
 
-      // Also update linked user email if exists
+      // Also update linked user email if exists (savepoint-guarded inside TX)
       if (dto.emailAddress) {
-        await runner.query(
-          `UPDATE users u
-           SET email = $1, updated_at = NOW()
-           FROM students s
-           WHERE s.id = $2 AND s.user_id = u.id`,
-          [dto.emailAddress.toLowerCase().trim(), id],
-        ).catch(() => { });
+        await runInSavepoint(runner, 'sp_update_user_email', () =>
+          runner.query(
+            `UPDATE users u
+             SET email = $1, updated_at = NOW()
+             FROM students s
+             WHERE s.id = $2 AND s.user_id::text = u.id::text`,
+            [dto.emailAddress!.toLowerCase().trim(), id],
+          ),
+        );
       }
 
-      // 2. Upsert student_admissions
-      await runner.query(
-        `INSERT INTO student_admissions (
-           student_id, college_id, college_name, course_id, course_code, professional_id, professional_phase,
-           session_id, academic_session, batch_id, batch_code, branch_id, residency_type, admission_type, admission_date
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-         ON CONFLICT (student_id) DO UPDATE SET
-           college_id = EXCLUDED.college_id,
-           college_name = EXCLUDED.college_name,
-           course_id = EXCLUDED.course_id,
-           course_code = EXCLUDED.course_code,
-           professional_id = EXCLUDED.professional_id,
-           professional_phase = EXCLUDED.professional_phase,
-           session_id = EXCLUDED.session_id,
-           academic_session = EXCLUDED.academic_session,
-           batch_id = EXCLUDED.batch_id,
-           batch_code = EXCLUDED.batch_code,
-           branch_id = EXCLUDED.branch_id,
-           residency_type = EXCLUDED.residency_type,
-           admission_type = EXCLUDED.admission_type,
-           admission_date = EXCLUDED.admission_date`,
-        [
-          id,
-          dto.collegeId || null,
-          dto.collegeName || null,
-          dto.courseId || null,
-          dto.courseCode || null,
+      // 2. Upsert student_admissions (schema-safe without ON CONFLICT dependency)
+      const parsedAdmDate = dto.admissionDate ? new Date(dto.admissionDate) : null;
+      const safeAdmDate = parsedAdmDate && !isNaN(parsedAdmDate.getTime()) ? parsedAdmDate : null;
+      await this.upsertStudentAdmissions(runner, colTypes.student_admissions || {}, {
+        studentId: id,
+        collegeId: coerceForColumn(
+          dto.collegeId,
+          colTypes.student_admissions?.college_id,
+          lookup.matchCollege?.id || lookup.tenant?.id,
+        ),
+        collegeName: dto.collegeName || lookup.resolvedCollegeName || null,
+        courseId: coerceForColumn(resolvedCourseCd || dto.courseId, colTypes.student_admissions?.course_id, courseObj?.id),
+        courseCode: resolvedCourseLabel,
+        professionalId: coerceForColumn(
           dto.professionalId || null,
-          dto.professionalPhase || null,
-          dto.sessionId || null,
-          dto.academicSession || null,
-          dto.batchId || null,
-          cleanBatchCode,
-          dto.branchId || null,
-          dto.residencyType || null,
-          dto.admissionType || null,
-          dto.admissionDate ? new Date(dto.admissionDate) : null,
-        ],
-      );
+          colTypes.student_admissions?.professional_id,
+        ),
+        professionalPhase: dto.professionalPhase || null,
+        sessionId: coerceForColumn(dto.sessionId || resolvedSessionObj?.session_cd || resolvedSessionObj?.code, colTypes.student_admissions?.session_id, resolvedSessionObj?.id),
+        academicSession: resolvedSessName || null,
+        batchId: coerceForColumn(cleanBatchCd || dto.batchId, colTypes.student_admissions?.batch_id, batchObj?.id),
+        batchCode: cleanBatchCode,
+        branchId: coerceForColumn(resolvedBranchCd || dto.branchId, colTypes.student_admissions?.branch_id, branchObj?.id),
+        branchCode: resolvedBranchLabel,
+        branchName: branchObj?.name || null,
+        residencyType: dto.residencyType || null,
+        admissionType: dto.admissionType || null,
+        admissionDate: safeAdmDate,
+        preserveExistingOnUpdate: false,
+      });
 
       // 3. Upsert student_academic_details
-      await runner.query(
-        `INSERT INTO student_academic_details (
-           student_id, class_10_board, class_10_percentage, class_12_board,
-           class_12_physics, class_12_chemistry, class_12_biology, class_12_english, class_12_percentage
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (student_id) DO UPDATE SET
-           class_10_board = EXCLUDED.class_10_board,
-           class_10_percentage = EXCLUDED.class_10_percentage,
-           class_12_board = EXCLUDED.class_12_board,
-           class_12_physics = EXCLUDED.class_12_physics,
-           class_12_chemistry = EXCLUDED.class_12_chemistry,
-           class_12_biology = EXCLUDED.class_12_biology,
-           class_12_english = EXCLUDED.class_12_english,
-           class_12_percentage = EXCLUDED.class_12_percentage`,
-        [
+      await runInSavepoint(runner, 'sp_upd_academics', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_academic_details',
           id,
-          dto.class10Board || null,
-          dto.class10Pct || null,
-          dto.class12Board || null,
-          dto.class12Physics || null,
-          dto.class12Chemistry || null,
-          dto.class12Biology || null,
-          dto.class12English || null,
-          dto.class12Pct || null,
-        ],
+          [
+            'class_10_board',
+            'class_10_percentage',
+            'class_12_board',
+            'class_12_physics',
+            'class_12_chemistry',
+            'class_12_biology',
+            'class_12_english',
+            'class_12_percentage',
+          ],
+          [
+            dto.class10Board || null,
+            dto.class10Pct || null,
+            dto.class12Board || null,
+            dto.class12Physics || null,
+            dto.class12Chemistry || null,
+            dto.class12Biology || null,
+            dto.class12English || null,
+            dto.class12Pct || null,
+          ],
+        ),
       );
 
       // 4. Upsert student_neet_details
-      await runner.query(
-        `INSERT INTO student_neet_details (
-           student_id, neet_roll_no, neet_score, neet_percentile, neet_air_rank
-         ) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (student_id) DO UPDATE SET
-           neet_roll_no = EXCLUDED.neet_roll_no,
-           neet_score = EXCLUDED.neet_score,
-           neet_percentile = EXCLUDED.neet_percentile,
-           neet_air_rank = EXCLUDED.neet_air_rank`,
-        [
+      await runInSavepoint(runner, 'sp_upd_neet', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_neet_details',
           id,
-          dto.neetRollNo || null,
-          dto.neetScore || null,
-          dto.neetPercentile || null,
-          dto.neetAirRank || null,
-        ],
+          ['neet_roll_no', 'neet_score', 'neet_percentile', 'neet_air_rank'],
+          [
+            dto.neetRollNo || null,
+            dto.neetScore || null,
+            dto.neetPercentile || null,
+            dto.neetAirRank || null,
+          ],
+        ),
       );
 
       // 5. Upsert student_parents
-      await runner.query(
-        `INSERT INTO student_parents (
-           student_id, father_name, father_occupation, father_mobile,
-           mother_name, mother_occupation, mother_mobile, annual_income
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (student_id) DO UPDATE SET
-           father_name = EXCLUDED.father_name,
-           father_occupation = EXCLUDED.father_occupation,
-           father_mobile = EXCLUDED.father_mobile,
-           mother_name = EXCLUDED.mother_name,
-           mother_occupation = EXCLUDED.mother_occupation,
-           mother_mobile = EXCLUDED.mother_mobile,
-           annual_income = EXCLUDED.annual_income`,
-        [
+      await runInSavepoint(runner, 'sp_upd_parents', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_parents',
           id,
-          dto.fatherName || null,
-          dto.fatherOccupation || null,
-          dto.fatherMobile || null,
-          dto.motherName || null,
-          dto.motherOccupation || null,
-          dto.motherMobile || null,
-          dto.annualIncome || null,
-        ],
+          [
+            'father_name',
+            'father_occupation',
+            'father_mobile',
+            'mother_name',
+            'mother_occupation',
+            'mother_mobile',
+            'annual_income',
+          ],
+          [
+            dto.fatherName || null,
+            dto.fatherOccupation || null,
+            dto.fatherMobile || null,
+            dto.motherName || null,
+            dto.motherOccupation || null,
+            dto.motherMobile || null,
+            dto.annualIncome || null,
+          ],
+        ),
       );
 
       // 6. Upsert student_addresses
-      await runner.query(
-        `INSERT INTO student_addresses (
-           student_id, permanent_address_1, permanent_address_2, permanent_city,
-           permanent_district, permanent_state, permanent_pincode, same_as_permanent
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (student_id) DO UPDATE SET
-           permanent_address_1 = EXCLUDED.permanent_address_1,
-           permanent_address_2 = EXCLUDED.permanent_address_2,
-           permanent_city = EXCLUDED.permanent_city,
-           permanent_district = EXCLUDED.permanent_district,
-           permanent_state = EXCLUDED.permanent_state,
-           permanent_pincode = EXCLUDED.permanent_pincode,
-           same_as_permanent = EXCLUDED.same_as_permanent`,
-        [
+      await runInSavepoint(runner, 'sp_upd_addresses', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_addresses',
           id,
-          dto.permanentAddress1 || null,
-          dto.permanentAddress2 || null,
-          dto.permanentCity || null,
-          dto.permanentDistrict || null,
-          dto.permanentState || null,
-          dto.permanentPincode || null,
-          dto.sameAsPermanent ?? false,
-        ],
+          [
+            'permanent_address_1',
+            'permanent_address_2',
+            'permanent_city',
+            'permanent_district',
+            'permanent_state',
+            'permanent_pincode',
+            'same_as_permanent',
+          ],
+          [
+            dto.permanentAddress1 || null,
+            dto.permanentAddress2 || null,
+            dto.permanentCity || null,
+            dto.permanentDistrict || null,
+            dto.permanentState || null,
+            dto.permanentPincode || null,
+            dto.sameAsPermanent ?? false,
+          ],
+        ),
       );
 
-      // 7. Upsert student_fees
-      await runner.query(
-        `INSERT INTO student_fees (
-           student_id, paid_fees, pending_fees, total_fees
-         ) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (student_id) DO UPDATE SET
-           paid_fees = EXCLUDED.paid_fees,
-           total_fees = EXCLUDED.total_fees,
-           pending_fees = EXCLUDED.pending_fees`,
-        [
-          id,
-          dto.paidFees || 0,
-          (dto.totalFees || 0) - (dto.paidFees || 0),
-          dto.totalFees || 0,
-        ],
-      );
+      // 7. Upsert student_fees (preserve existing balances unless fees were explicitly supplied)
+      await runInSavepoint(runner, 'sp_upd_fees', async () => {
+        if (dto.paidFees !== undefined || dto.totalFees !== undefined) {
+          const paid = Number(dto.paidFees || 0);
+          const total = Number(dto.totalFees || 0);
+          await upsertStudentChildRecord(
+            runner,
+            'student_fees',
+            id,
+            ['paid_fees', 'pending_fees', 'total_fees'],
+            [paid, total - paid, total],
+          );
+        } else {
+          const feeRows = await runner.query(
+            `SELECT student_id FROM student_fees WHERE student_id = $1 LIMIT 1`,
+            [id],
+          );
+          if (!feeRows.length) {
+            await runner.query(
+              `INSERT INTO student_fees (student_id, paid_fees, pending_fees, total_fees) VALUES ($1, 0, 0, 0)`,
+              [id],
+            );
+          }
+        }
+      });
 
       // 8. Upsert student_hostel
-      await runner.query(
-        `INSERT INTO student_hostel (
-           student_id, hostel_required, hostel_name, room_number
-         ) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (student_id) DO UPDATE SET
-           hostel_required = EXCLUDED.hostel_required,
-           hostel_name = EXCLUDED.hostel_name,
-           room_number = EXCLUDED.room_number`,
-        [id, dto.hostelRequired ?? false, dto.hostelName || null, dto.roomNumber || null],
+      await runInSavepoint(runner, 'sp_upd_hostel', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_hostel',
+          id,
+          ['hostel_required', 'hostel_name', 'room_number'],
+          [dto.hostelRequired ?? false, dto.hostelName || null, dto.roomNumber || null],
+        ),
       );
 
       // 9. Upsert student_emergency_contacts
-      await runner.query(
-        `INSERT INTO student_emergency_contacts (
-           student_id, contact_name, relationship, phone
-         ) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (student_id) DO UPDATE SET
-           contact_name = EXCLUDED.contact_name,
-           relationship = EXCLUDED.relationship,
-           phone = EXCLUDED.phone`,
-        [
+      await runInSavepoint(runner, 'sp_upd_emergency', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_emergency_contacts',
           id,
-          dto.emergencyContactName || dto.fatherName || null,
-          dto.emergencyRelationship || 'Parent',
-          dto.emergencyContactMobile || dto.fatherMobile || null,
-        ],
+          ['contact_name', 'relationship', 'phone'],
+          [
+            dto.emergencyContactName || dto.fatherName || null,
+            dto.emergencyRelationship || 'Parent',
+            dto.emergencyContactMobile || dto.fatherMobile || null,
+          ],
+        ),
       );
 
       // 10. Upsert student_bank_accounts
-      await runner.query(
-        `INSERT INTO student_bank_accounts (
-           student_id, bank_name, account_number, ifsc_code
-         ) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (student_id) DO UPDATE SET
-           bank_name = EXCLUDED.bank_name,
-           account_number = EXCLUDED.account_number,
-           ifsc_code = EXCLUDED.ifsc_code`,
-        [id, dto.bankName || null, dto.accountNumber || null, dto.ifscCode || null],
+      await runInSavepoint(runner, 'sp_upd_bank', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_bank_accounts',
+          id,
+          ['bank_name', 'account_number', 'ifsc_code'],
+          [dto.bankName || null, dto.accountNumber || null, dto.ifscCode || null],
+        ),
       );
 
       // 11. Upsert student_library
-      await runner.query(
-        `INSERT INTO student_library (
-           student_id, library_card_no
-         ) VALUES ($1, $2)
-         ON CONFLICT (student_id) DO UPDATE SET
-           library_card_no = EXCLUDED.library_card_no`,
-        [id, dto.libraryCardNo || null],
+      await runInSavepoint(runner, 'sp_upd_library', () =>
+        upsertStudentChildRecord(runner, 'student_library', id, ['library_card_no'], [dto.libraryCardNo || null]),
       );
 
       // 12. Upsert student_medical
-      await runner.query(
-        `INSERT INTO student_medical (
-           student_id, vaccination_status
-         ) VALUES ($1, $2)
-         ON CONFLICT (student_id) DO UPDATE SET
-           vaccination_status = EXCLUDED.vaccination_status`,
-        [id, dto.vaccinationStatus || null],
+      await runInSavepoint(runner, 'sp_upd_medical', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_medical',
+          id,
+          ['vaccination_status'],
+          [dto.vaccinationStatus || null],
+        ),
       );
 
       // 13. Upsert student_documents
-      await runner.query(
-        `INSERT INTO student_documents (
-           student_id, passport_photo_url
-         ) VALUES ($1, $2)
-         ON CONFLICT (student_id) DO UPDATE SET
-           passport_photo_url = COALESCE(EXCLUDED.passport_photo_url, passport_photo_url)`,
-        [id, dto.photoUrl || null],
+      await runInSavepoint(runner, 'sp_upd_documents', () =>
+        upsertStudentChildRecord(
+          runner,
+          'student_documents',
+          id,
+          ['passport_photo_url'],
+          [dto.photoUrl || null],
+          { preserveExistingOnUpdate: dto.photoUrl === undefined },
+        ),
       );
 
-      // Auto sync updated avatar to chat tables
+      // Auto sync updated avatar to chat tables inside savepoints
       if (dto.photoUrl) {
-        await runner.query(
-          `UPDATE chat_group_members 
-           SET avatar_url = $1 
-           WHERE user_id::text = (SELECT user_id::text FROM students WHERE id = $2 LIMIT 1)
-              OR user_id::text = (SELECT registration_no::text FROM students WHERE id = $2 LIMIT 1)
-              OR user_id::text = (SELECT rollno::text FROM students WHERE id = $2 LIMIT 1)`,
-          [dto.photoUrl, id],
-        ).catch(() => null);
+        await runInSavepoint(runner, 'sp_upd_chat_members', () =>
+          runner.query(
+            `UPDATE chat_group_members
+             SET avatar_url = $1
+             WHERE user_id::text = (SELECT user_id::text FROM students WHERE id = $2 LIMIT 1)
+                OR user_id::text = (SELECT registration_no::text FROM students WHERE id = $2 LIMIT 1)
+                OR user_id::text = (SELECT rollno::text FROM students WHERE id = $2 LIMIT 1)`,
+            [dto.photoUrl, id],
+          ),
+        );
 
-        await runner.query(
-          `UPDATE chat_messages 
-           SET sender_avatar = $1 
-           WHERE sender_id::text = (SELECT user_id::text FROM students WHERE id = $2 LIMIT 1)
-              OR sender_id::text = (SELECT registration_no::text FROM students WHERE id = $2 LIMIT 1)
-              OR sender_id::text = (SELECT rollno::text FROM students WHERE id = $2 LIMIT 1)`,
-          [dto.photoUrl, id],
-        ).catch(() => null);
+        await runInSavepoint(runner, 'sp_upd_chat_msgs', () =>
+          runner.query(
+            `UPDATE chat_messages
+             SET sender_avatar = $1
+             WHERE sender_id::text = (SELECT user_id::text FROM students WHERE id = $2 LIMIT 1)
+                OR sender_id::text = (SELECT registration_no::text FROM students WHERE id = $2 LIMIT 1)
+                OR sender_id::text = (SELECT rollno::text FROM students WHERE id = $2 LIMIT 1)`,
+            [dto.photoUrl, id],
+          ),
+        );
       }
 
       await runner.commitTransaction();
@@ -1135,7 +1233,7 @@ export class StudentMasterService {
       } catch {
         try {
           await runner.query(`ROLLBACK TO SAVEPOINT sp_sub`);
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1176,7 +1274,7 @@ export class StudentMasterService {
       } catch {
         try {
           await runner.query(`ROLLBACK TO SAVEPOINT ${spName}`);
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1193,7 +1291,7 @@ export class StudentMasterService {
       } catch {
         try {
           await runner.query(`ROLLBACK TO SAVEPOINT sp_user`);
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1212,7 +1310,7 @@ export class StudentMasterService {
             slug = col.slug;
             break;
           }
-        } catch {}
+        } catch { }
       }
     }
     if (!slug || slug === 'all') throw new NotFoundException('Tenant not resolved for student delete');
@@ -1272,11 +1370,11 @@ export class StudentMasterService {
           }
         } catch (err: any) {
           if (runner) {
-            await runner.rollbackTransaction().catch(() => {});
+            await runner.rollbackTransaction().catch(() => { });
           }
           this.logger.warn(`[StudentMaster] Bulk delete skipped tenant ${tSlug}: ${err?.message}`);
         } finally {
-          if (runner) await runner.release().catch(() => {});
+          if (runner) await runner.release().catch(() => { });
         }
       }
     } else {
@@ -1950,6 +2048,124 @@ export class StudentMasterService {
     }
   }
 
+  private async upsertStudentAdmissions(
+    runner: any,
+    admCols: Record<string, string>,
+    data: {
+      studentId: string;
+      collegeId: any;
+      collegeName: string | null;
+      courseId: any;
+      courseCode: string | null;
+      professionalId: string | null;
+      professionalPhase: string | null;
+      sessionId: any;
+      academicSession: string | null;
+      batchId: any;
+      batchCode: string | null;
+      branchId: any;
+      branchCode: string | null;
+      branchName: string | null;
+      residencyType: string | null;
+      admissionType: string | null;
+      admissionDate: Date | null;
+      preserveExistingOnUpdate?: boolean;
+    },
+  ) {
+    const hasBrCols = Boolean(admCols?.branch_code);
+    const cols = [
+      'college_id',
+      'college_name',
+      'course_id',
+      'course_code',
+      'professional_id',
+      'professional_phase',
+      'session_id',
+      'academic_session',
+      'batch_id',
+      'batch_code',
+      'branch_id',
+      ...(hasBrCols ? ['branch_code', 'branch_name'] : []),
+      'residency_type',
+      'admission_type',
+      'admission_date',
+    ];
+    const vals = [
+      data.collegeId,
+      data.collegeName,
+      data.courseId,
+      data.courseCode,
+      data.professionalId,
+      data.professionalPhase,
+      data.sessionId,
+      data.academicSession,
+      data.batchId,
+      data.batchCode,
+      data.branchId,
+      ...(hasBrCols ? [data.branchCode, data.branchName] : []),
+      data.residencyType,
+      data.admissionType,
+      data.admissionDate,
+    ];
+
+    await upsertStudentChildRecord(runner, 'student_admissions', data.studentId, cols, vals, {
+      preserveExistingOnUpdate: data.preserveExistingOnUpdate ?? true,
+      insertOnlyExtras: { status: 'ACTIVE' },
+    });
+  }
+
+  async updateStudentPhoto(tenantSlug: string, id: string, photoUrl: string) {
+    let slug = await this.resolveTenantSlug(tenantSlug);
+    if (!slug || slug === 'all') {
+      const colleges = await this.dataSource.query(`SELECT slug FROM public.tenants WHERE is_active = true`).catch(() => []);
+      for (const col of colleges) {
+        if (!col.slug) continue;
+        const found = await this.tenantSchemaService
+          .queryInTenant(col.slug, `SELECT id FROM students WHERE id = $1`, [id])
+          .catch(() => []);
+        if (found.length > 0) {
+          slug = col.slug;
+          break;
+        }
+      }
+    }
+    if (!slug || slug === 'all') throw new NotFoundException('Tenant not resolved for student photo update');
+
+    const cleanPhoto = String(photoUrl ?? '').trim() || null;
+    await this.tenantSchemaService.ensureLatestSchema(slug);
+    const runner = await this.tenantSchemaService.getTenantRunner(slug);
+    await runner.startTransaction();
+    try {
+      const existing = await runner.query(`SELECT id FROM students WHERE id = $1`, [id]);
+      if (!existing.length) throw new NotFoundException('Student not found');
+
+      await runner.query(`UPDATE students SET photo_url = $1, updated_at = NOW() WHERE id = $2`, [cleanPhoto, id]);
+      await runInSavepoint(runner, 'sp_photo_doc', () =>
+        upsertStudentChildRecord(runner, 'student_documents', id, ['passport_photo_url'], [cleanPhoto]),
+      );
+
+      if (cleanPhoto) {
+        await runInSavepoint(runner, 'sp_photo_chat', () =>
+          runner.query(
+            `UPDATE chat_group_members
+             SET avatar_url = $1
+             WHERE user_id::text = (SELECT user_id::text FROM students WHERE id = $2 LIMIT 1)
+                OR user_id::text = (SELECT registration_no::text FROM students WHERE id = $2 LIMIT 1)
+                OR user_id::text = (SELECT rollno::text FROM students WHERE id = $2 LIMIT 1)`,
+            [cleanPhoto, id],
+          ),
+        );
+      }
+      await runner.commitTransaction();
+      return { success: true, id, photoUrl: cleanPhoto || '' };
+    } catch (err) {
+      await runner.rollbackTransaction();
+      throw err;
+    } finally {
+      await runner.release();
+    }
+  }
+
   async bulkCreateStudents(tenantSlug: string, dto: BulkCreateStudentsDto) {
     const rawList = Array.isArray(dto.students) ? dto.students : [];
     if (!rawList.length) {
@@ -1966,22 +2182,49 @@ export class StudentMasterService {
       failed: [] as any[],
     };
 
+    const tenantCache = new Map<
+      string,
+      {
+        lookup: Awaited<ReturnType<typeof loadTenantMasterLookup>>;
+        colTypes: Awaited<ReturnType<typeof getStudentTableColumnTypes>>;
+      }
+    >();
+
     for (let index = 0; index < rawList.length; index++) {
       const row = rawList[index];
-      const rawCollege = row.collegeId || row.college_id || row.college_slug || row.collegeCode || row.colg_cd || tenantSlug;
+      const explicitTenant = tenantSlug && tenantSlug !== 'all' ? tenantSlug : '';
+      const rawCollege =
+        explicitTenant ||
+        row.collegeSlug ||
+        row.college_slug ||
+        row.collegeId ||
+        row.college_id ||
+        row.collegeCode ||
+        row.colg_cd ||
+        '';
       const slug = await this.resolveTenantSlug(rawCollege);
       if (!slug || slug === 'all') {
         results.failed.push({
           row: index + 1,
-          name: row.name || `${row.firstName || ''} ${row.lastName || ''}`,
-          rollno: row.rollno || row.roll_no,
+          name: row.name || `${row.firstName || ''} ${row.lastName || ''}`.trim(),
+          registrationNo: row.registrationNo || row.registration_no || '',
+          rollno: row.rollno || row.roll_no || row.rollNo || '',
           error: 'Could not resolve valid tenant college',
         });
         results.failedCount++;
         continue;
       }
 
-      await this.tenantSchemaService.ensureLatestSchema(slug);
+      if (!tenantCache.has(slug)) {
+        await this.tenantSchemaService.ensureLatestSchema(slug);
+        const [lookup, colTypes] = await Promise.all([
+          loadTenantMasterLookup(this.dataSource, slug),
+          getStudentTableColumnTypes(this.dataSource, slug),
+        ]);
+        tenantCache.set(slug, { lookup, colTypes });
+      }
+      const { lookup, colTypes } = tenantCache.get(slug)!;
+
       const runner = await this.tenantSchemaService.getTenantRunner(slug);
       await runner.startTransaction();
 
@@ -1992,154 +2235,292 @@ export class StudentMasterService {
         const middleName = String(row.middleName || row.middle_name || '').trim();
         const lastName = String(row.lastName || row.last_name || '').trim();
         let name = String(row.name || '').trim();
-        if (!name && (firstName || lastName)) {
-          name = `${firstName} ${middleName ? middleName + ' ' : ''}${lastName}`.trim();
+        if (!name && (firstName || middleName || lastName)) {
+          name = [firstName, middleName, lastName].filter(Boolean).join(' ').trim();
         }
         if (!name) {
-          name = rollNo ? `Student ${rollNo}` : `Student ${index + 1}`;
+          name = regNo ? `Student ${regNo}` : rollNo ? `Student ${rollNo}` : `Student ${index + 1}`;
         }
 
-        const email = String(row.email || row.emailAddress || row.email_address || '').trim().toLowerCase();
-        const phone = String(row.phone || row.mobileNumber || row.mobile_number || '').trim() || null;
+        const rawEmail = String(row.emailId || row.email || row.emailAddress || row.email_address || '')
+          .trim()
+          .toLowerCase();
+        const phone =
+          String(row.mobileNumber || row.mobileNo || row.mobile_no || row.phone || row.mobile_number || '').trim() || null;
         const bloodGroup = String(row.bloodGroup || row.blood_group || '').trim() || null;
-        const gender = String(row.gender || 'Male').trim();
-        const dob = row.dob || row.dateOfBirth || row.date_of_birth || null;
-        const courseCd = String(row.courseCode || row.course_code || row.courseId || row.course_cd || '1').trim();
-        const branchId = row.branchId || row.branch_id || row.branchCode || row.branch_cd || null;
-        const rawBatchStr = String(row.batchCode || row.batch_code || row.batchId || row.batch_cd || row.batch_year || '2025').trim();
-        const matchBatchYear = rawBatchStr.match(/20\d\d/);
-        const cleanBatchYear = matchBatchYear ? matchBatchYear[0] : rawBatchStr;
+        const gender = String(row.gender || 'Male').trim() || 'Male';
+        const rawDob = row.dob || row.dateOfBirth || row.date_of_birth || null;
+        const parsedDob = rawDob ? new Date(rawDob) : null;
+        const safeAdmDate = parsedDob && !isNaN(parsedDob.getTime()) ? parsedDob : new Date();
+
+        const rawCourseCd = String(row.courseCode || row.course_code || row.courseId || row.course_cd || '').trim();
+        const rawBranchCd = String(row.branchCode || row.branch_code || row.branchId || row.branch_cd || '').trim();
+        const rawBatchStr = String(row.batchCode || row.batch_code || row.batchId || row.batch_cd || row.batch_year || '').trim();
+        const rawColgCode = String(row.collegeCode || row.college_code || row.colg_cd || row.collegeId || '').trim();
+
+        const courseObj = lookup.findCourse(rawCourseCd);
+        const courseCd = String(courseObj?.course_cd || courseObj?.code || rawCourseCd || lookup.resolvedCourseCode).trim();
+        const courseCodeDisplay = String(courseObj?.name || courseCd).trim();
+        const branchObj = lookup.findBranch(rawBranchCd, courseCd);
+        const branchCd = String(branchObj?.branch_cd || branchObj?.code || rawBranchCd || lookup.resolvedBranchCode).trim();
+        const branchCodeDisplay = String(branchObj?.code || branchCd).trim();
+        const branchName = String(branchObj?.name || (branchCd ? `Branch ${branchCd}` : 'Core Branch')).trim();
+        const batchObj = lookup.findBatch(rawBatchStr, courseCd);
+        const batchCd = String(batchObj?.batch_cd || batchObj?.code || rawBatchStr || lookup.resolvedBatchCode).trim();
+
+        const matchBatchYear =
+          String(batchObj?.year || '').match(/20\d\d/) ||
+          String(batchObj?.name || '').match(/20\d\d/) ||
+          rawBatchStr.match(/20\d\d/);
+        const cleanBatchYear = matchBatchYear ? matchBatchYear[0] : String(new Date().getFullYear());
         const cleanBatchCode = `${cleanBatchYear} Batch`;
-        const batchCd = cleanBatchYear;
-        const residencyType = String(row.residencyType || row.residency_type || 'Day Scholar').trim();
-        const collegeName = String(row.collegeName || row.college_name || slug.toUpperCase()).trim();
+
+        const sessionObj = lookup.findSession(row.academicSession || row.sessionId, cleanBatchYear);
+        const derivedSessionName =
+          String(row.academicSession || '').trim() ||
+          (sessionObj?.name
+            ? String(sessionObj.name).replace(/\s*Academic Session$/i, '').trim()
+            : `${cleanBatchYear}-${Number(cleanBatchYear) + 1}`);
+        const resolvedSessionId = coerceForColumn(
+          row.sessionId || sessionObj?.session_cd || sessionObj?.code || batchCd,
+          colTypes.student_admissions?.session_id,
+          sessionObj?.id,
+        );
+
+        const residency = normalizeResidencyValue(
+          row.residencyType || row.residency_type || row.residency || row.residencyCode,
+        );
+        const courseTitleUpper = `${courseObj?.name || ''} ${courseObj?.academic_system || ''}`.toUpperCase();
+        const rowIsMedical =
+          courseTitleUpper.includes('MBBS') ||
+          courseTitleUpper.includes('MD') ||
+          courseTitleUpper.includes('MS') ||
+          courseTitleUpper.includes('PHASE') ||
+          lookup.isMedicalCourse;
+        const academicMode = normalizeAcademicMode(
+          row.mode || row.professionalPhase || row.professional_phase || row.academicMode,
+          rowIsMedical,
+        );
+        const matchedPhase = lookup.phases.find(
+          (p: any) =>
+            String(p.name || '').trim().toLowerCase() === academicMode.professionalPhase.toLowerCase() &&
+            (!p.course_cd || String(p.course_cd) === courseCd),
+        );
+        const resolvedProfId = String(row.professionalId || matchedPhase?.id || (academicMode.mode.toLowerCase().includes('phase') ? 'phase' : 'semester')).trim();
+
+        const collegeName = String(row.collegeName || row.college_name || lookup.resolvedCollegeName).trim();
         const photoUrl = row.photoUrl || row.photo_url || null;
 
-        // Auto-generate regNo if missing
         if (!regNo) {
-          const yearStr = new Date().getFullYear().toString();
-          regNo = await this.generateNextRegistrationNo(slug, yearStr);
+          regNo = await this.generateNextRegistrationNo(slug, cleanBatchYear);
         }
 
-        const studentEmail = email || `${regNo.toLowerCase()}@${slug}.mederp.app`;
-        const initialPassword = String(regNo || rollNo || '').trim() || 'Student@123';
-        const defaultHash = await bcrypt.hash(initialPassword, 12);
+        // Look up existing student strictly by registration_no when provided; only fall back to rollno if regNo was blank
+        const hasExplicitReg = Boolean(String(row.registration_no || row.registrationNo || row.regNo || '').trim());
+        const existRows = hasExplicitReg
+          ? await runner.query(`SELECT id, user_id FROM students WHERE registration_no = $1 LIMIT 1`, [regNo])
+          : await runner.query(
+              `SELECT id, user_id FROM students
+               WHERE (NULLIF($1, '') IS NOT NULL AND registration_no = $1)
+                  OR (NULLIF($2, '') IS NOT NULL AND rollno = $2)
+               LIMIT 1`,
+              [regNo, rollNo || ''],
+            );
 
-        // Upsert User (default password = registration/roll number)
-        const userRows = await runner.query(
-          `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
-           VALUES ($1, $2, 'STUDENT', true, true)
-           ON CONFLICT (email) DO UPDATE SET is_active = true
-           RETURNING id`,
-          [studentEmail, defaultHash],
-        );
-        const userId = userRows[0]?.id;
+        if (rollNo) {
+          const dupRoll = await runner.query(
+            `SELECT id, registration_no, name FROM students WHERE rollno = $1 LIMIT 1`,
+            [rollNo],
+          );
+          if (dupRoll.length > 0 && (!existRows.length || String(dupRoll[0].id) !== String(existRows[0].id))) {
+            throw new ConflictException(
+              `Roll No "${rollNo}" already belongs to another student (${dupRoll[0].name || dupRoll[0].registration_no}).`,
+            );
+          }
+        }
 
-        // Check if student already exists by registration_no or rollno
-        let studentId: string | null = null;
+        let studentId: string;
         let isUpdate = false;
+        let existingUserId: string | null = existRows[0]?.user_id || null;
 
-        const existRows = await runner.query(
-          `SELECT id FROM students WHERE registration_no = $1 OR (rollno IS NOT NULL AND rollno = $2)`,
-          [regNo, rollNo],
-        );
+        const studentEmail = rawEmail || `${regNo.toLowerCase().replace(/[^a-z0-9._-]/g, '')}@${slug}.mederp.app`;
+        const initialPassword = String(regNo || rollNo || '').trim() || 'Student@123';
+
+        if (!existingUserId) {
+          const emailUsers = await runner.query(
+            `SELECT id FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+            [studentEmail],
+          );
+          if (emailUsers.length > 0) {
+            const linkedOther = await runner.query(
+              `SELECT id FROM students WHERE user_id::text = $1::text AND registration_no <> $2 LIMIT 1`,
+              [emailUsers[0].id, regNo],
+            );
+            if (linkedOther.length > 0 && rawEmail) {
+              throw new ConflictException(`Email "${rawEmail}" already belongs to another student.`);
+            }
+            existingUserId = emailUsers[0].id;
+            await runner.query(`UPDATE users SET is_active = true WHERE id::text = $1::text`, [existingUserId]);
+          } else {
+            const defaultHash = await bcrypt.hash(initialPassword, 12);
+            const userRows = await runner.query(
+              `INSERT INTO users (email, password_hash, role, onboarding_completed, must_change_password)
+               VALUES ($1, $2, 'STUDENT', true, true)
+               RETURNING id`,
+              [studentEmail, defaultHash],
+            );
+            existingUserId = userRows[0]?.id || null;
+          }
+        } else if (rawEmail) {
+          await runInSavepoint(runner, 'sp_bulk_user_email', () =>
+            runner.query(
+              `UPDATE users SET email = $1, updated_at = NOW() WHERE id::text = $2::text`,
+              [rawEmail, existingUserId],
+            ),
+          );
+        }
+
+        const coercedBranchForStudents = coerceForColumn(branchCd, colTypes.students?.branch_id, branchObj?.id);
+        const coercedDeptForStudents = coerceForColumn(branchCd, colTypes.students?.department_id, branchObj?.id);
+        const coercedBatchForStudents = coerceForColumn(batchCd, colTypes.students?.batch_id, batchObj?.id);
+        const coercedAdmYear = coerceForColumn(cleanBatchYear, colTypes.students?.admission_year);
 
         if (existRows.length > 0) {
           studentId = existRows[0].id;
           isUpdate = true;
           await runner.query(
             `UPDATE students
-             SET name = $1, rollno = COALESCE($2, rollno), phone = COALESCE($3, phone),
-                 blood_group = COALESCE($4, blood_group), photo_url = COALESCE($5, photo_url),
-                 course_cd = $6, batch_cd = $7, updated_at = NOW()
-             WHERE id = $8`,
-            [name, rollNo, phone, bloodGroup, photoUrl, courseCd, batchCd, studentId],
+             SET name = $1,
+                 rollno = COALESCE($2, rollno),
+                 phone = COALESCE($3, phone),
+                 mobile_number = COALESCE($4, mobile_number),
+                 blood_group = COALESCE($5, blood_group),
+                 photo_url = COALESCE($6, photo_url),
+                 course_cd = $7,
+                 batch_cd = $8,
+                 branch_id = COALESCE($9, branch_id),
+                 department_id = COALESCE($10, department_id),
+                 batch_id = COALESCE($11, batch_id),
+                 admission_year = COALESCE($12, admission_year),
+                 gender = COALESCE($13, gender),
+                 is_active = true,
+                 updated_at = NOW()
+             WHERE id = $14`,
+            [
+              name,
+              rollNo,
+              phone,
+              phone,
+              bloodGroup,
+              photoUrl,
+              courseCd,
+              cleanBatchYear || batchCd,
+              coercedBranchForStudents,
+              coercedDeptForStudents,
+              coercedBatchForStudents,
+              coercedAdmYear,
+              gender,
+              studentId,
+            ],
           );
         } else {
           const insertStudent = await runner.query(
             `INSERT INTO students (
-               user_id, name, rollno, registration_no, is_active, phone, blood_group, photo_url, course_cd, batch_cd
-             ) VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9) RETURNING id`,
-            [userId || null, name, rollNo, regNo, phone, bloodGroup, photoUrl, courseCd, batchCd],
+               user_id, name, rollno, registration_no, is_active, phone, mobile_number, blood_group, photo_url,
+               course_cd, batch_cd, branch_id, department_id, batch_id, admission_year, gender
+             ) VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+            [
+              existingUserId || null,
+              name,
+              rollNo,
+              regNo,
+              phone,
+              phone,
+              bloodGroup,
+              photoUrl,
+              courseCd,
+              cleanBatchYear || batchCd,
+              coercedBranchForStudents,
+              coercedDeptForStudents,
+              coercedBatchForStudents,
+              coercedAdmYear,
+              gender,
+            ],
           );
           studentId = insertStudent[0].id;
         }
 
-        // Upsert child tables
-        // 1. student_admissions
-        await runner.query(
-          `INSERT INTO student_admissions (
-             student_id, college_id, college_name, course_id, course_code,
-             batch_id, batch_code, branch_id, residency_type, admission_date
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-           ON CONFLICT (student_id) DO UPDATE SET
-             college_id = EXCLUDED.college_id,
-             college_name = EXCLUDED.college_name,
-             course_id = EXCLUDED.course_id,
-             course_code = EXCLUDED.course_code,
-             batch_id = EXCLUDED.batch_id,
-             batch_code = EXCLUDED.batch_code,
-             branch_id = EXCLUDED.branch_id,
-             residency_type = EXCLUDED.residency_type`,
-          [
-            studentId,
-            rawCollege,
-            collegeName,
-            courseCd,
-            courseCd,
-            batchCd,
-            cleanBatchCode,
-            branchId ? String(branchId) : null,
-            residencyType,
-            dob ? new Date(dob) : new Date(),
-          ],
-        );
+        await this.upsertStudentAdmissions(runner, colTypes.student_admissions || {}, {
+          studentId,
+          collegeId: coerceForColumn(
+            rawColgCode || lookup.resolvedCollegeCode,
+            colTypes.student_admissions?.college_id,
+            lookup.matchCollege?.id || lookup.tenant?.id,
+          ),
+          collegeName,
+          courseId: coerceForColumn(courseCd, colTypes.student_admissions?.course_id, courseObj?.id),
+          courseCode: courseCodeDisplay,
+          professionalId: coerceForColumn(
+            resolvedProfId,
+            colTypes.student_admissions?.professional_id,
+            matchedPhase?.id,
+          ),
+          professionalPhase: academicMode.professionalPhase,
+          sessionId: resolvedSessionId,
+          academicSession: derivedSessionName,
+          batchId: coerceForColumn(batchCd, colTypes.student_admissions?.batch_id, batchObj?.id),
+          batchCode: cleanBatchCode,
+          branchId: coerceForColumn(branchCd, colTypes.student_admissions?.branch_id, branchObj?.id),
+          branchCode: branchCodeDisplay,
+          branchName,
+          residencyType: residency.label,
+          admissionType: row.admissionType || 'Regular Admission',
+          admissionDate: safeAdmDate,
+        });
 
-        // 2. student_parents
         const fatherName = row.fatherName || row.father_name || null;
         const fatherMobile = row.fatherMobile || row.father_mobile || null;
         const motherName = row.motherName || row.mother_name || null;
         if (fatherName || motherName || fatherMobile) {
-          await runner.query(
-            `INSERT INTO student_parents (
-               student_id, father_name, father_mobile, mother_name
-             ) VALUES ($1, $2, $3, $4)
-             ON CONFLICT (student_id) DO UPDATE SET
-               father_name = COALESCE(EXCLUDED.father_name, student_parents.father_name),
-               father_mobile = COALESCE(EXCLUDED.father_mobile, student_parents.father_mobile),
-               mother_name = COALESCE(EXCLUDED.mother_name, student_parents.mother_name)`,
-            [studentId, fatherName, fatherMobile, motherName],
+          await runInSavepoint(runner, 'sp_bulk_parents', () =>
+            upsertStudentChildRecord(
+              runner,
+              'student_parents',
+              studentId,
+              ['father_name', 'father_mobile', 'mother_name'],
+              [fatherName, fatherMobile, motherName],
+              { preserveExistingOnUpdate: true },
+            ),
           );
         }
 
-        // 3. student_addresses
         const address1 = row.address || row.permanentAddress || row.permanent_address || row.permanent_address_1 || null;
         const city = row.city || row.permanentCity || row.permanent_city || null;
         const state = row.state || row.permanentState || row.permanent_state || null;
         const pincode = row.pincode || row.permanentPincode || row.permanent_pincode || null;
         if (address1 || city || state || pincode) {
-          await runner.query(
-            `INSERT INTO student_addresses (
-               student_id, permanent_address_1, permanent_city, permanent_state, permanent_pincode, same_as_permanent
-             ) VALUES ($1, $2, $3, $4, $5, true)
-             ON CONFLICT (student_id) DO UPDATE SET
-               permanent_address_1 = COALESCE(EXCLUDED.permanent_address_1, student_addresses.permanent_address_1),
-               permanent_city = COALESCE(EXCLUDED.permanent_city, student_addresses.permanent_city),
-               permanent_state = COALESCE(EXCLUDED.permanent_state, student_addresses.permanent_state),
-               permanent_pincode = COALESCE(EXCLUDED.permanent_pincode, student_addresses.permanent_pincode)`,
-            [studentId, address1, city, state, pincode],
+          await runInSavepoint(runner, 'sp_bulk_addr', () =>
+            upsertStudentChildRecord(
+              runner,
+              'student_addresses',
+              studentId,
+              ['permanent_address_1', 'permanent_city', 'permanent_state', 'permanent_pincode'],
+              [address1, city, state, pincode],
+              { preserveExistingOnUpdate: true, insertOnlyExtras: { same_as_permanent: true } },
+            ),
           );
         }
 
-        // 4. student_documents
         if (photoUrl) {
-          await runner.query(
-            `INSERT INTO student_documents (
-               student_id, passport_photo_url
-             ) VALUES ($1, $2)
-             ON CONFLICT (student_id) DO UPDATE SET
-               passport_photo_url = COALESCE(EXCLUDED.passport_photo_url, student_documents.passport_photo_url)`,
-            [studentId, photoUrl],
+          await runInSavepoint(runner, 'sp_bulk_docs', () =>
+            upsertStudentChildRecord(
+              runner,
+              'student_documents',
+              studentId,
+              ['passport_photo_url'],
+              [photoUrl],
+              { preserveExistingOnUpdate: true },
+            ),
           );
         }
 
@@ -2150,14 +2531,23 @@ export class StudentMasterService {
         } else {
           results.createdCount++;
         }
-        results.created.push({ id: studentId, rollno: rollNo, registration_no: regNo, name });
+        results.created.push({
+          id: studentId,
+          rollno: rollNo,
+          registration_no: regNo,
+          name,
+          course_cd: courseCd,
+          branch_cd: branchCd,
+          batch_cd: batchCd,
+        });
       } catch (err: any) {
         await runner.rollbackTransaction();
         this.logger.error(`[StudentMaster] Bulk row ${index + 1} failed: ${err.message}`);
         results.failed.push({
           row: index + 1,
-          name: row.name || `${row.firstName || ''} ${row.lastName || ''}`,
-          rollno: row.rollno || row.roll_no,
+          name: row.name || `${row.firstName || ''} ${row.lastName || ''}`.trim(),
+          registrationNo: row.registrationNo || row.registration_no || '',
+          rollno: row.rollno || row.roll_no || row.rollNo || '',
           error: err.message,
         });
         results.failedCount++;
@@ -2169,90 +2559,46 @@ export class StudentMasterService {
     return results;
   }
 
-  async generateImportTemplate(tenantSlug: string): Promise<Buffer> {
-    const slug = await this.resolveTenantSlug(tenantSlug) || 'team-university';
-    const schema = `tenant_${slug}`;
+  async generateImportTemplate(
+    tenantSlug: string,
+    query: StudentImportCohortDefaults = {},
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const slug = (await this.resolveTenantSlug(tenantSlug)) || 'team-university';
+    await this.tenantSchemaService.ensureLatestSchema(slug).catch(() => { });
+    return generateStyledStudentImportExcel(this.dataSource, slug, query);
+  }
 
-    const [courses, branches, batches] = await Promise.all([
-      this.dataSource.query(`SELECT course_cd, name FROM "${schema}".courses WHERE is_active = true ORDER BY name ASC`).catch(() => []),
-      this.dataSource.query(`SELECT branch_cd, name FROM "${schema}".branches WHERE is_active = true ORDER BY name ASC`).catch(() => []),
-      this.dataSource.query(`SELECT batch_cd, batch_name, year FROM "${schema}".batches WHERE is_active = true ORDER BY year DESC`).catch(() => []),
-    ]);
-
-    const defaultCourse = courses[0]?.course_cd || '1';
-    const defaultBranch = branches[0]?.branch_cd || '1';
-    const defaultBatch = batches[0]?.year || '2025';
-
-    const sampleData = [
+  async previewImportSpreadsheet(tenantSlug: string, body: any) {
+    if (!body?.fileBase64) {
+      throw new BadRequestException('No Excel/CSV file data provided.');
+    }
+    const slug = (await this.resolveTenantSlug(tenantSlug)) || 'team-university';
+    const lookup = await loadTenantMasterLookup(this.dataSource, slug, {
+      collegeCode: body.collegeCode,
+      courseCode: body.courseCode,
+      branchCode: body.branchCode,
+      batchCode: body.batchCode,
+    });
+    const parsed = parseStudentImportSpreadsheet(
+      body.fileBase64,
       {
-        registration_no: '20250001',
-        roll_no: '25001',
-        first_name: 'Aarav',
-        middle_name: '',
-        last_name: 'Sharma',
-        email: `aarav.sharma@${slug}.mederp.app`,
-        phone: '9876543210',
-        gender: 'Male',
-        dob: '2004-05-15',
-        blood_group: 'B+',
-        college_code: slug,
-        course_code: defaultCourse,
-        branch_code: defaultBranch,
-        batch_year: String(defaultBatch),
-        residency_type: 'Day Scholar',
-        father_name: 'Rajesh Sharma',
-        father_mobile: '9876543219',
-        mother_name: 'Sunita Sharma',
-        permanent_address: '123 Main Street',
-        city: 'City',
-        state: 'State',
-        pincode: '110001',
+        collegeCode: body.collegeCode || lookup.resolvedCollegeCode,
+        courseCode: body.courseCode || lookup.resolvedCourseCode,
+        branchCode: body.branchCode || lookup.resolvedBranchCode,
+        batchCode: body.batchCode || lookup.resolvedBatchCode,
       },
-      {
-        registration_no: '20250002',
-        roll_no: '25002',
-        first_name: 'Ananya',
-        middle_name: '',
-        last_name: 'Verma',
-        email: `ananya.verma@${slug}.mederp.app`,
-        phone: '9876543211',
-        gender: 'Female',
-        dob: '2005-02-20',
-        blood_group: 'O+',
-        college_code: slug,
-        course_code: defaultCourse,
-        branch_code: defaultBranch,
-        batch_year: String(defaultBatch),
-        residency_type: 'Hosteller',
-        father_name: 'Sanjay Verma',
-        father_mobile: '9876543218',
-        mother_name: 'Meena Verma',
-        permanent_address: '45 Park Avenue',
-        city: 'City',
-        state: 'State',
-        pincode: '110002',
+      lookup.isMedicalCourse,
+    );
+    return {
+      success: true,
+      defaults: {
+        collegeCode: body.collegeCode || lookup.resolvedCollegeCode,
+        courseCode: body.courseCode || lookup.resolvedCourseCode,
+        branchCode: body.branchCode || lookup.resolvedBranchCode,
+        batchCode: body.batchCode || lookup.resolvedBatchCode,
       },
-    ];
-
-    const wb = XLSX.utils.book_new();
-
-    const wsStudents = XLSX.utils.json_to_sheet(sampleData);
-    XLSX.utils.book_append_sheet(wb, wsStudents, 'Students_Template');
-
-    const refCourses = courses.map((c: any) => ({ 'Course Code': c.course_cd, 'Course Name': c.name }));
-    const refBranches = branches.map((b: any) => ({ 'Branch Code': b.branch_cd, 'Branch Name': b.name }));
-    const refBatches = batches.map((b: any) => ({ 'Batch Year / Code': b.batch_cd || b.year, 'Batch Name': b.batch_name || `${b.year} Batch` }));
-
-    const wsCourses = XLSX.utils.json_to_sheet(refCourses.length ? refCourses : [{ 'Course Code': '1', 'Course Name': 'Default Course' }]);
-    XLSX.utils.book_append_sheet(wb, wsCourses, 'Allowed_Courses');
-
-    const wsBranches = XLSX.utils.json_to_sheet(refBranches.length ? refBranches : [{ 'Branch Code': '1', 'Branch Name': 'Default Branch' }]);
-    XLSX.utils.book_append_sheet(wb, wsBranches, 'Allowed_Branches');
-
-    const wsBatches = XLSX.utils.json_to_sheet(refBatches.length ? refBatches : [{ 'Batch Year / Code': '2025', 'Batch Name': '2025 Batch' }]);
-    XLSX.utils.book_append_sheet(wb, wsBatches, 'Allowed_Batches');
-
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      ...parsed,
+    };
   }
 }
 

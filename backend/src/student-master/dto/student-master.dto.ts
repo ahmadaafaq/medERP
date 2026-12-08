@@ -90,9 +90,10 @@ export class CreateStudentDto {
   @IsString()
   middleName?: string;
 
-  @ApiProperty({ example: 'Sharma' })
+  @ApiPropertyOptional({ example: 'Sharma' })
+  @IsOptional()
   @IsString()
-  lastName: string;
+  lastName?: string;
 
   @ApiProperty({ example: 'Male' })
   @IsString()

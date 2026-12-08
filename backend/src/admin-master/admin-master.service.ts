@@ -3,8 +3,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import * as https from 'https';
-import { getPortalTlsAgent } from '../srms/srms-http.client';
+import { srmsFetch } from '../srms/srms-http.client';
 import { TenantSchemaService } from '../database/tenant-schema.service';
 import {
   CreateProfessionalLinkerDto, UpdateProfessionalLinkerDto,
@@ -21,47 +20,11 @@ import {
   SaveCoPoMatrixDto, SavePoPeoMatrixDto,
 } from './dto/admin-master.dto';
 
-async function srmsFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    const urlObj = new URL(url);
-    const postData = (init.body as string) || '';
-    const options: https.RequestOptions = {
-      hostname: urlObj.hostname,
-      port: 443,
-      path: urlObj.pathname + urlObj.search,
-      method: (init.method || 'POST').toUpperCase(),
-      agent: getPortalTlsAgent(),
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData),
-        ...((init.headers as Record<string, string>) || {}),
-      },
-      timeout: 20000,
-    };
-    const req = https.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () => {
-        resolve(new Response(data, {
-          status: res.statusCode || 200,
-          headers: res.headers as any,
-        }));
-      });
-    });
-    req.on('error', reject);
-    req.on('timeout', () => {
-      req.destroy();
-      reject(new Error('SRMS request timed out'));
-    });
-    if (postData) req.write(postData);
-    req.end();
-  });
-}
-
 @Injectable()
 export class AdminMasterService {
   private readonly logger = new Logger(AdminMasterService.name);
-  private ensuredSchemas = new Set<string>();
+  private static readonly ensuredSchemas = new Set<string>();
+  private static readonly inFlightEnsure = new Map<string, Promise<void>>();
 
   constructor(
     @InjectDataSource() private readonly ds: DataSource,
@@ -94,21 +57,26 @@ export class AdminMasterService {
 
   private async ensureAdminMasterTables(slug: string): Promise<void> {
     if (!slug || slug === 'all') return;
-    if (this.ensuredSchemas.has(slug)) return;
-    this.ensuredSchemas.add(slug);
+    if (AdminMasterService.ensuredSchemas.has(slug)) return;
+    if (AdminMasterService.inFlightEnsure.has(slug)) {
+      return await AdminMasterService.inFlightEnsure.get(slug);
+    }
 
-    const schema = `tenant_${slug}`;
-    try {
-      await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => { });
+    const promise = (async () => {
+      const schema = `tenant_${slug}`;
+      try {
+        await this.ds.query(`CREATE SCHEMA IF NOT EXISTS "${schema}";`).catch(() => { });
 
-      // 0. departments schema cleanup
-      await this.ds.query(`DROP INDEX IF EXISTS "${schema}".departments_code_idx;`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_key;`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_idx;`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS branch_cd VARCHAR(50);`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_cd VARCHAR(50);`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);`).catch(() => { });
-      await this.ds.query(`ALTER TABLE "${schema}".departments ADD COLUMN IF NOT EXISTS colg_cd VARCHAR(50);`).catch(() => { });
+        // 0. departments schema cleanup
+        await this.ds.query(`DROP INDEX IF EXISTS "${schema}".departments_code_idx;`).catch(() => { });
+        await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_key;`).catch(() => { });
+        await this.ds.query(`ALTER TABLE "${schema}".departments DROP CONSTRAINT IF EXISTS departments_code_idx;`).catch(() => { });
+        await this.tenantSchemaService.ensureTableAndColumns(schema, 'departments', [
+          { name: 'branch_cd', ddl: 'branch_cd VARCHAR(50)' },
+          { name: 'course_cd', ddl: 'course_cd VARCHAR(50)' },
+          { name: 'course_name', ddl: 'course_name VARCHAR(200)' },
+          { name: 'colg_cd', ddl: 'colg_cd VARCHAR(50)' },
+        ]);
 
       // 1. professional_linkers
       await this.ds.query(`
@@ -384,26 +352,33 @@ export class AdminMasterService {
         ALTER TABLE "${schema}".co_po_matrices ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);
       `);
 
-      // 10. po_peo_matrices
-      await this.ds.query(`
-        CREATE TABLE IF NOT EXISTS "${schema}".po_peo_matrices (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          college_id VARCHAR(50),
-          course_cd VARCHAR(50),
-          branch_cd VARCHAR(50),
-          batch_year INT,
-          sem_cd VARCHAR(50),
-          section VARCHAR(50),
-          matrix_data JSONB NOT NULL DEFAULT '{}'::jsonb,
-          created_at TIMESTAMPTZ DEFAULT NOW(),
-          updated_at TIMESTAMPTZ
-        );
-        ALTER TABLE "${schema}".po_peo_matrices ADD COLUMN IF NOT EXISTS section VARCHAR(50);
-        ALTER TABLE "${schema}".po_peo_matrices ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);
-      `);
-    } catch (e: any) {
-      this.logger.error(`Failed to ensure admin master tables for schema ${schema}: ${e.message}`);
-    }
+        // 10. po_peo_matrices
+        await this.ds.query(`
+          CREATE TABLE IF NOT EXISTS "${schema}".po_peo_matrices (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            college_id VARCHAR(50),
+            course_cd VARCHAR(50),
+            branch_cd VARCHAR(50),
+            batch_year INT,
+            sem_cd VARCHAR(50),
+            section VARCHAR(50),
+            matrix_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ
+          );
+          ALTER TABLE "${schema}".po_peo_matrices ADD COLUMN IF NOT EXISTS section VARCHAR(50);
+          ALTER TABLE "${schema}".po_peo_matrices ADD COLUMN IF NOT EXISTS sem_cd VARCHAR(50);
+        `);
+        AdminMasterService.ensuredSchemas.add(slug);
+      } catch (e: any) {
+        this.logger.error(`Failed to ensure admin master tables for schema ${schema}: ${e.message}`);
+      } finally {
+        AdminMasterService.inFlightEnsure.delete(slug);
+      }
+    })();
+
+    AdminMasterService.inFlightEnsure.set(slug, promise);
+    return await promise;
   }
 
   private async listColleges(): Promise<any[]> {
@@ -3474,7 +3449,7 @@ export class AdminMasterService {
       );
     } else {
       collegeRows = await this.ds.query(
-        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true ORDER BY CAST(NULLIF(regexp_replace(code, '\\D', '', 'g'), '') AS INTEGER) ASC NULLS LAST, name ASC`,
+        `SELECT id, code, name, slug FROM public.tenants WHERE is_active = true AND NOT (code = slug AND slug ~ '^[0-9a-f]{8}-[0-9a-f]{4}-') ORDER BY (CASE WHEN code ~ '^[0-9]{1,9}$' THEN code::int ELSE NULL END) ASC NULLS LAST, name ASC`,
       );
     }
 

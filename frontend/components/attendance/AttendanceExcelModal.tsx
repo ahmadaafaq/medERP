@@ -26,6 +26,7 @@ interface ExcelPreviewData {
     reg_no?: string;
     roll_no: string;
     registration_no: string;
+    university_roll_no?: string;
     student_name: string;
     colg_cd: string;
     course_cd: string;
@@ -679,6 +680,7 @@ export default function AttendanceExcelModal({
                     <tr>
                       <th rowSpan={2} className="py-2 px-2.5 border border-white/15">sl_no</th>
                       <th rowSpan={2} className="py-2 px-2.5 border border-white/15">reg_no</th>
+                      <th rowSpan={2} className="py-2 px-2.5 border border-white/15">roll_no</th>
                       <th rowSpan={2} className="py-2 px-2.5 border border-white/15 min-w-[160px]">student_name</th>
                       <th rowSpan={2} className="py-2 px-2 border border-white/15">colg_cd</th>
                       <th rowSpan={2} className="py-2 px-2 border border-white/15">course_cd</th>
@@ -735,7 +737,10 @@ export default function AttendanceExcelModal({
                       return (
                         <tr key={st.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                           <td className="py-1.5 px-2.5 font-mono text-slate-400">{st.sl_no}</td>
-                          <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">{st.reg_no || st.registration_no || st.roll_no || '-'}</td>
+                          <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 dark:text-slate-200">{st.reg_no || st.registration_no || '-'}</td>
+                          <td className="py-1.5 px-2.5 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                            {(st.university_roll_no !== undefined ? st.university_roll_no : st.roll_no) || '-'}
+                          </td>
                           <td className="py-1.5 px-2.5 font-bold text-slate-900 dark:text-white">{st.student_name}</td>
                           <td className="py-1.5 px-2 font-mono text-slate-500">{st.colg_cd}</td>
                           <td className="py-1.5 px-2 font-mono text-slate-500">{st.course_cd}</td>
