@@ -32,3 +32,5 @@
     - All PostgreSQL timetable slots must enforce explicit date bounds (`effective_from` as Monday and `effective_until` as Sunday of the scheduled week) so slots never bleed or duplicate into future months.
   - **Curriculum Topic & Unit Enrichment**:
     - Units, topics, subtopics, and competency codes are managed in PostgreSQL to enrich live calendar slots without mutating live portal dates or creating ghost events.
+- **Push Without MCP Server Rule (Mandatory Until Allowed)**:
+  - Never commit or push MCP Server / AI-Helper code (`backend/src/ai-helper/`, `frontend/app/dashboard/ai-helper/`, `frontend/components/ai-helper/`, `AiHelperModule`, `@modelcontextprotocol/sdk`, MCP config/env keys, or `Header.tsx` AI-Helper route overrides) until the user explicitly allows it — follow `.agents/rules/push-without-mcp.md` on every push using an isolated worktree and verified clean build so existing code continues working without an MCP server.
