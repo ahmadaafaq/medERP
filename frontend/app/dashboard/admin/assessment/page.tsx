@@ -5,6 +5,7 @@ import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import { useRolePermissions } from '../../../../lib/useRolePermissions';
 import QuestionPaperReviewModal, { QuestionRemarkItem } from '../../../../components/exam/QuestionPaperReviewModal';
+import { EXAM_PAPER_MODE_OPTIONS, formatExamPaperModeLabel } from '../../../../lib/exam-formatters';
 
 interface College {
   id: string;
@@ -484,6 +485,7 @@ export default function AssessmentMasterPage() {
   // ─── TAB 2: Dynamic Question Design & Paper Sections State ────────────────
   const [paperTitle, setPaperTitle] = useState('');
   const [paperCode, setPaperCode] = useState('');
+  const [paperMode, setPaperMode] = useState('UT');
   const [paperDuration, setPaperDuration] = useState(60);
   const [paperPassingMarks, setPaperPassingMarks] = useState(20);
   const [designedPapers, setDesignedPapers] = useState<any[]>([]);
@@ -1767,10 +1769,17 @@ export default function AssessmentMasterPage() {
     const payload = {
       code: paperCode,
       name: paperTitle,
+      examMode: paperMode || 'UT',
+      exam_mode: paperMode || 'UT',
       durationMinutes: Number(paperDuration) || 60,
       maxMarks: paperTotals.grandTotalMarks || 40,
       passingMarks: Number(paperPassingMarks) || 20,
       subjectId: selectedSubject || null,
+      colgCd: selectedColgCd || undefined,
+      courseCd: selectedCourseCd || undefined,
+      branchCd: selectedBranchCd || undefined,
+      batchCd: selectedBatchCd || undefined,
+      semester: selectedSemCd || undefined,
       type: paperTotals.practicalMarks > 0
         ? ((paperTotals.mcqMarks > 0 || paperTotals.descMarks > 0) ? 'THEORY_PRACTICAL' : 'PRACTICAL')
         : 'THEORY',
@@ -1804,6 +1813,7 @@ export default function AssessmentMasterPage() {
         const savedPaper = json.data || json;
         const mappedPaper = {
           ...savedPaper,
+          exam_mode: savedPaper.exam_mode || savedPaper.examMode || paperMode || 'UT',
           max_marks: Number(savedPaper.max_marks || savedPaper.maxMarks || paperTotals.grandTotalMarks),
           duration_minutes: Number(savedPaper.duration_minutes || paperDuration),
           status: 'Ready for Publish',
@@ -1816,6 +1826,7 @@ export default function AssessmentMasterPage() {
           id: Date.now().toString(),
           code: paperCode,
           name: paperTitle,
+          exam_mode: paperMode || 'UT',
           duration_minutes: paperDuration,
           max_marks: paperTotals.grandTotalMarks,
           status: 'Ready for Publish',
@@ -1825,13 +1836,14 @@ export default function AssessmentMasterPage() {
         setPaperCode(newPaper.code);
         setPaperTitle(newPaper.name);
       }
-      setAlert({ type: 'success', message: `Assessment Paper [${paperCode}] designed with ${sections.length} sections (${paperTotals.grandTotalMarks} Marks)! Redirected to Publish.` });
+      setAlert({ type: 'success', message: `Assessment Paper [${paperCode}] (${formatExamPaperModeLabel(paperMode)}) designed with ${sections.length} sections (${paperTotals.grandTotalMarks} Marks)! Redirected to Publish.` });
       setActiveTab('publish');
     } catch {
       const newPaper = {
         id: Date.now().toString(),
         code: paperCode,
         name: paperTitle,
+        exam_mode: paperMode || 'UT',
         duration_minutes: paperDuration,
         max_marks: paperTotals.grandTotalMarks,
         status: 'Ready for Publish',
@@ -1973,6 +1985,7 @@ export default function AssessmentMasterPage() {
               id: selectedPaper.id,
               code: selectedPaper.code,
               name: selectedPaper.name,
+              examMode: selectedPaper.exam_mode || paperMode || undefined,
               maxMarks: selectedPaper.max_marks || 40,
               passingMarks: selectedPaper.passing_marks || 20,
               colgCd: selectedColgCd || selectedPaper.colg_cd || '1',
@@ -2906,7 +2919,7 @@ export default function AssessmentMasterPage() {
                 </div>
 
                 {/* Paper Basic Form Controls */}
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Paper Code *</label>
                     <input
@@ -2916,6 +2929,20 @@ export default function AssessmentMasterPage() {
                       className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F8FC] dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-[#5B4BFF]"
                       required
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#F36C21] dark:text-orange-400 mb-1">Paper Mode *</label>
+                    <select
+                      value={paperMode}
+                      onChange={(e) => setPaperMode(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F8FC] dark:bg-slate-900 border border-[#F36C21]/40 text-slate-900 dark:text-white font-bold text-xs focus:outline-none focus:border-[#5B4BFF]"
+                    >
+                      {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.description})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Exam Paper Title *</label>
@@ -3438,6 +3465,11 @@ export default function AssessmentMasterPage() {
                       <div key={dp.id} className="py-3 flex items-center justify-between">
                         <div>
                           <span className="font-mono text-[#5B4BFF] font-extrabold mr-2">[{dp.code}]</span>
+                          {(dp.exam_mode || dp.examMode) && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[#F36C21]/10 text-[#F36C21] border border-[#F36C21]/20 mr-2">
+                              {formatExamPaperModeLabel(dp.exam_mode || dp.examMode)}
+                            </span>
+                          )}
                           <strong className="text-slate-900 dark:text-white">{dp.name}</strong>
                           <p className="text-slate-500 dark:text-slate-400 text-[11px] mt-0.5">
                             Duration: {dp.duration_minutes || dp.duration || 60} mins | Total Marks: {dp.max_marks || dp.maxMarks || 40}
@@ -3481,6 +3513,7 @@ export default function AssessmentMasterPage() {
                             onClick={() => {
                               setPaperCode(dp.code);
                               setPaperTitle(dp.name);
+                              if (dp.exam_mode || dp.examMode) setPaperMode(dp.exam_mode || dp.examMode);
                               setActiveTab('publish');
                             }}
                             className="px-2.5 py-1 rounded-lg bg-[#5B4BFF] text-white font-bold text-[10px] hover:bg-[#4938DF] transition"

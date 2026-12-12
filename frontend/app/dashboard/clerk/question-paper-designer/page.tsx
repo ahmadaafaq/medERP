@@ -12,7 +12,7 @@ import QuestionPaperReviewModal, { QuestionRemarkItem } from '../../../../compon
 import {
   fetchCourses, fetchBranches, fetchBatches, fetchColleges, getTenantSlug, isSrmsTenant
 } from '../../../../hooks/useTenantAcademicData';
-import { formatCourseName, formatSemester } from '../../../../lib/exam-formatters';
+import { formatCourseName, formatSemester, EXAM_PAPER_MODE_OPTIONS, normalizeExamPaperMode, inferExamModeFromPaper } from '../../../../lib/exam-formatters';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
 
@@ -81,6 +81,7 @@ export default function ClerkQPDesignerPage() {
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
   const [passingMarks, setPassingMarks] = useState<number>(20);
   const [paperType, setPaperType] = useState<string>('THEORY');
+  const [paperMode, setPaperMode] = useState<string>('UT');
   const [paperVersion, setPaperVersion] = useState<number>(1);
   const [hodRemarksHistory, setHodRemarksHistory] = useState<string>('');
   const [existingQuestionRemarks, setExistingQuestionRemarks] = useState<Record<string, QuestionRemarkItem>>({});
@@ -1212,6 +1213,7 @@ export default function ClerkQPDesignerPage() {
     setEditingPaperId(null);
     setPaperCode(`EXAM-${Date.now().toString().slice(-6)}`);
     setPaperTitle('Mid-Term Examination 2026-27');
+    setPaperMode('MID');
     setDurationMinutes(60);
     setPassingMarks(20);
     setPaperType('THEORY');
@@ -1270,6 +1272,11 @@ export default function ClerkQPDesignerPage() {
     setDurationMinutes(Number(p.duration_minutes || 60));
     setPassingMarks(Number(p.passing_marks || 20));
     setPaperType(p.type || 'THEORY');
+    setPaperMode(
+      normalizeExamPaperMode(p.exam_mode || p.examMode) ||
+      inferExamModeFromPaper(p.name, p.code, p.type) ||
+      'UT',
+    );
     setPaperVersion(Number(p.version || 1));
     setHodRemarksHistory(p.hod_remarks || '');
 
@@ -1325,6 +1332,8 @@ export default function ClerkQPDesignerPage() {
       passingMarks: Number(passingMarks) || 20,
       durationMinutes: Number(durationMinutes) || 60,
       type: paperType,
+      examMode: paperMode || 'UT',
+      exam_mode: paperMode || 'UT',
       sections,
       status,
       colgCd: selectedColgCd,
@@ -2067,7 +2076,7 @@ export default function ClerkQPDesignerPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4 text-xs">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Paper Code *</label>
                     <input
@@ -2076,6 +2085,21 @@ export default function ClerkQPDesignerPage() {
                       onChange={(e) => setPaperCode(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl bg-[#F6F8FC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#1B1E28] dark:text-white font-mono font-bold"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#F36C21] mb-1">Paper Mode *</label>
+                    <select
+                      value={paperMode}
+                      onChange={(e) => setPaperMode(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-[#F6F8FC] dark:bg-slate-800 border border-[#F36C21]/40 text-[#1B1E28] dark:text-white font-bold"
+                    >
+                      {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.description})
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div>

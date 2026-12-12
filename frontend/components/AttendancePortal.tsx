@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import FacultyAcademicCascadingDropdown, {
   AcademicCascadingState,
 } from '@/components/faculty/FacultyAcademicCascadingDropdown';
@@ -281,6 +281,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
   const [studentTotalPct, setStudentTotalPct] = useState('0.00%');
   const [loadingSummary, setLoadingSummary] = useState(false);
 
+  // Active request sequence & AbortController to prevent out-of-order stale overrides
+  const matrixReqSeqRef = useRef(0);
+  const matrixAbortRef = useRef<AbortController | null>(null);
+
   // Drilldown Modal State
   const [activeDrilldown, setActiveDrilldown] = useState<ActiveDrilldown | null>(null);
   const [attendancePolicy, setAttendancePolicy] = useState<{ min_theory_pct: number; min_practical_pct: number; regulator: string }>({ min_theory_pct: 75, min_practical_pct: 80, regulator: 'AICTE' });
@@ -294,11 +298,29 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
 
   // Initial Metadata & Logged-In Student Profile
   useEffect(() => {
-    fetchAcademicMetadata();
-    fetchLoggedInStudentProfile();
+    if (isStudentRole) {
+      fetchLoggedInStudentProfile();
+      fetchAcademicMetadata();
+    } else {
+      const userSlug = getTenantSlug();
+      const userColg =
+        typeof window !== 'undefined'
+          ? localStorage.getItem('colg_cd') || localStorage.getItem('colgCd') || (isSrmsTenant(userSlug) ? '1' : userSlug)
+          : isSrmsTenant(userSlug)
+          ? '1'
+          : userSlug;
+      const roleVal =
+        typeof window !== 'undefined'
+          ? (localStorage.getItem('role') || localStorage.getItem('auth_role') || role || 'ADMIN').toUpperCase()
+          : 'ADMIN';
+      setUserRole(roleVal);
+      setUserColgCd(userColg);
+      setUserTenantSlug(userSlug);
+    }
   }, [role, isStudentRole]);
 
   const fetchLoggedInStudentProfile = async () => {
+    if (!isStudentRole) return;
     try {
       let cachedReg = '';
       let cachedName = '';
@@ -394,15 +416,21 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
   };
 
   useEffect(() => {
-    if (selectedCollege && selectedCourse) {
+    if (isStudentRole && selectedCollege && selectedCourse) {
       fetchBranchesAndBatches(selectedCollege, selectedCourse);
     }
-  }, [selectedCollege, selectedCourse]);
+  }, [isStudentRole, selectedCollege, selectedCourse]);
 
   // Load Attendance data whenever filters, dates, or selection change
   useEffect(() => {
+    if (!selectedCollege || !selectedCourse || !selectedBranch || !selectedBatch || !selectedSem) return;
     fetchLiveAttendanceMatrix();
     setCurrentPage(1);
+    return () => {
+      if (matrixAbortRef.current) {
+        matrixAbortRef.current.abort();
+      }
+    };
   }, [selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSem, selectedSection, fromDate, toDate]);
 
   useEffect(() => {
@@ -655,8 +683,16 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     subject?: string;
     fdt?: string;
     tdt?: string;
+    forceSync?: boolean;
   }) => {
     const slug = userTenantSlug || getTenantSlug();
+    const reqSeq = ++matrixReqSeqRef.current;
+    if (matrixAbortRef.current) {
+      matrixAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    matrixAbortRef.current = controller;
+
     try {
       setLoadingMatrix(true);
       const effectiveColg = customParams?.college || selectedCollege || 1;
@@ -665,7 +701,6 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
       const effectiveBatch = customParams?.batch || selectedBatch || 1;
       const effectiveSem = customParams?.sem || selectedSem || 1;
       const effectiveSec = customParams?.section !== undefined ? customParams.section : selectedSection;
-      const effectiveSub = customParams?.subject !== undefined ? customParams.subject : selectedSubjectFilter;
       const effectiveFdt = customParams?.fdt || fromDate;
       const effectiveTdt = customParams?.tdt || toDate;
 
@@ -676,15 +711,17 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         batch_cd: effectiveBatch,
         sem_cd: effectiveSem,
         section_cd: effectiveSec === 'all' ? null : effectiveSec,
-        subject_cd: effectiveSub === 'all' || !effectiveSub ? null : effectiveSub,
+        subject_cd: null,
         fdt: effectiveFdt,
         tdt: effectiveTdt,
         tenantSlug: slug,
+        forceSync: customParams?.forceSync === true,
       };
 
       const res = await fetch('/api/srms/student-attendance', {
         method: 'POST',
         cache: 'no-store',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           'x-tenant-slug': slug,
@@ -692,90 +729,108 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         body: JSON.stringify(payload),
       });
 
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data)) {
-          const subList: { sub_cd: string; sub_name: string }[] = json.subjectList || [];
+      if (reqSeq !== matrixReqSeqRef.current) return;
 
-          setMatrixSubjects(subList);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(errText || `Failed to load attendance (HTTP ${res.status})`);
+      }
 
-          const studentsList: MatrixStudent[] = json.data.map((stud: any, idx: number) => {
-            const attRecord: Record<string, any> = {};
-            subList.forEach((sub) => {
-              const val = stud[sub.sub_name];
-              const subCd = stud[`sub_cd_${sub.sub_name}`] || sub.sub_cd;
+      const json = await res.json();
+      if (reqSeq !== matrixReqSeqRef.current) return;
 
-              if (val && typeof val === 'string') {
-                const match = val.match(/(\d+)\/(\d+)\s*\(([\d.]+)%\)/);
-                if (match) {
-                  attRecord[sub.sub_name] = {
-                    sub_cd: subCd,
-                    present: parseInt(match[1], 10),
-                    total: parseInt(match[2], 10),
-                    percentage: parseFloat(match[3]),
-                    raw: val,
-                  };
-                } else {
-                  attRecord[sub.sub_name] = { sub_cd: subCd, present: 0, total: 0, percentage: 0, raw: val };
-                }
+      if (json.success && Array.isArray(json.data)) {
+        const subList: { sub_cd: string; sub_name: string }[] = json.subjectList || [];
+
+        setMatrixSubjects(subList);
+
+        const studentsList: MatrixStudent[] = json.data.map((stud: any, idx: number) => {
+          const attRecord: Record<string, any> = {};
+          subList.forEach((sub) => {
+            const val = stud[sub.sub_name];
+            const subCd = stud[`sub_cd_${sub.sub_name}`] || sub.sub_cd;
+
+            if (val && typeof val === 'string') {
+              const match = val.match(/(\d+)\/(\d+)\s*\(([\d.]+)%\)/);
+              if (match) {
+                attRecord[sub.sub_name] = {
+                  sub_cd: subCd,
+                  present: parseInt(match[1], 10),
+                  total: parseInt(match[2], 10),
+                  percentage: parseFloat(match[3]),
+                  raw: val,
+                };
               } else {
-                attRecord[sub.sub_name] = null;
+                attRecord[sub.sub_name] = { sub_cd: subCd, present: 0, total: 0, percentage: 0, raw: val };
               }
-            });
-
-            return {
-              s_no: idx + 1,
-              college: stud.colg_name || (typeof window !== 'undefined' ? (localStorage.getItem('college_name') || localStorage.getItem('tenantName')) : '') || 'Institution',
-              rollno: stud.stud_roll_no || stud.stud_reg_no,
-              registration_no: stud.stud_reg_no,
-              name: stud.stud_name,
-              photo_url: stud.photo_url || null,
-              course: stud.course_name || (coursesList.find((c) => c.code === selectedCourse)?.name) || 'Course',
-              batch: stud.batch_name ? (stud.batch_name.startsWith('Batch') ? stud.batch_name : `Batch ${stud.batch_name}`) : 'Batch',
-              semester: String(selectedSem),
-              section: (() => {
-                const code = Number(stud.sec_cd || stud.section_cd);
-                if (code === 1) return 'A (1)';
-                if (code === 2) return 'B (2)';
-                if (code === 3) return 'C (3)';
-                if (code === 4) return 'D (4)';
-                return stud.sec_cd ? `Sec ${stud.sec_cd}` : 'A (1)';
-              })(),
-              TotalPresentPercentage: stud.TotalPresentPercentage || '0.00%',
-              attendance: attRecord,
-            };
+            } else {
+              attRecord[sub.sub_name] = null;
+            }
           });
 
-          setMatrixStudents(studentsList);
-          if (isStudentRole) {
-            const target = String(selectedStudentUid || '').trim().toLowerCase();
-            const targetName = String(selectedStudentName || '').trim().toLowerCase();
-            const matched = studentsList.find(
-              (s) =>
-                (target && String(s.registration_no).trim().toLowerCase() === target) ||
-                (target && String(s.rollno).trim().toLowerCase() === target) ||
-                (targetName && s.name.toLowerCase().includes(targetName))
-            );
-            if (matched) {
-              setSelectedStudentUid(matched.registration_no);
-              setSelectedStudentName(matched.name);
-              setSelectedStudentRoll(matched.rollno);
-            }
-          } else if (studentsList.length > 0 && !selectedStudentUid) {
-            setSelectedStudentUid(studentsList[0].registration_no);
-            setSelectedStudentName(studentsList[0].name);
-            setSelectedStudentRoll(studentsList[0].rollno);
+          return {
+            s_no: idx + 1,
+            college: stud.colg_name || (typeof window !== 'undefined' ? (localStorage.getItem('college_name') || localStorage.getItem('tenantName')) : '') || 'Institution',
+            rollno: stud.stud_roll_no || stud.stud_reg_no,
+            registration_no: stud.stud_reg_no,
+            name: stud.stud_name,
+            photo_url: stud.photo_url || null,
+            course: stud.course_name || cascadeState?.course?.course_name || (coursesList.find((c) => c.code === effectiveCourse)?.name) || 'Course',
+            batch: stud.batch_name ? (stud.batch_name.startsWith('Batch') ? stud.batch_name : `Batch ${stud.batch_name}`) : 'Batch',
+            semester: String(effectiveSem),
+            section: (() => {
+              const code = Number(stud.sec_cd || stud.section_cd);
+              if (code === 1) return 'A (1)';
+              if (code === 2) return 'B (2)';
+              if (code === 3) return 'C (3)';
+              if (code === 4) return 'D (4)';
+              return stud.sec_cd ? `Sec ${stud.sec_cd}` : 'A (1)';
+            })(),
+            TotalPresentPercentage: stud.TotalPresentPercentage || '0.00%',
+            attendance: attRecord,
+          };
+        });
+
+        setMatrixStudents(studentsList);
+        if (isStudentRole) {
+          const target = String(selectedStudentUid || '').trim().toLowerCase();
+          const targetName = String(selectedStudentName || '').trim().toLowerCase();
+          const matched = studentsList.find(
+            (s) =>
+              (target && String(s.registration_no).trim().toLowerCase() === target) ||
+              (target && String(s.rollno).trim().toLowerCase() === target) ||
+              (targetName && s.name.toLowerCase().includes(targetName))
+          );
+          if (matched) {
+            setSelectedStudentUid(matched.registration_no);
+            setSelectedStudentName(matched.name);
+            setSelectedStudentRoll(matched.rollno);
           }
-          return studentsList;
+        } else if (studentsList.length > 0 && !selectedStudentUid) {
+          setSelectedStudentUid(studentsList[0].registration_no);
+          setSelectedStudentName(studentsList[0].name);
+          setSelectedStudentRoll(studentsList[0].rollno);
         }
+        return studentsList;
+      }
+
+      if (json?.success === false) {
+        throw new Error(json?.message || 'Failed to fetch attendance report');
       }
       setMatrixStudents([]);
       setMatrixSubjects([]);
-    } catch (err) {
+      return [];
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || reqSeq !== matrixReqSeqRef.current) {
+        return null;
+      }
       console.warn('Failed to fetch attendance matrix:', err);
-      setMatrixStudents([]);
+      showAlert('error', err?.message || 'Temporary connection error loading attendance. Showing last valid view.');
+      return null;
     } finally {
-      setLoadingMatrix(false);
+      if (reqSeq === matrixReqSeqRef.current) {
+        setLoadingMatrix(false);
+      }
     }
   };
 
@@ -842,9 +897,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
   const handleManualSync = async () => {
     setSyncingLive(true);
     try {
-      const list = await fetchLiveAttendanceMatrix();
-      const count = Array.isArray(list) ? list.length : 0;
-      showAlert('success', `Live attendance synchronized! Loaded ${count} student records from ${fromDate} to ${toDate}.`);
+      const list = await fetchLiveAttendanceMatrix({ forceSync: true });
+      if (Array.isArray(list)) {
+        showAlert('success', `Live attendance synchronized! Loaded ${list.length} student records from ${fromDate} to ${toDate}.`);
+      }
     } catch {
       showAlert('error', 'Failed to synchronize live attendance from SRMS.');
     } finally {
@@ -929,6 +985,27 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     return String(rawDt);
   };
 
+  // Filtered Subject Columns: Subject Wise vs All
+  const displayedSubjects = useMemo(() => {
+    if (selectedSubjectFilter === 'all') return matrixSubjects;
+    const filtered = matrixSubjects.filter(
+      (s) =>
+        s.sub_cd === selectedSubjectFilter ||
+        s.sub_name.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim() ||
+        s.sub_name.toLowerCase().includes(selectedSubjectFilter.toLowerCase())
+    );
+    return filtered.length > 0 ? filtered : matrixSubjects;
+  }, [matrixSubjects, selectedSubjectFilter]);
+
+  const getEffectiveStudentPct = (st: MatrixStudent): number => {
+    if (selectedSubjectFilter !== 'all' && displayedSubjects.length === 1) {
+      const subAtt = st.attendance[displayedSubjects[0].sub_name];
+      if (subAtt) return subAtt.percentage;
+    }
+    const parsed = parseFloat(String(st.TotalPresentPercentage || '0').replace('%', ''));
+    return isNaN(parsed) ? 0 : parsed;
+  };
+
   // Filtered student list for matrix search and status filters
   const filteredMatrixStudents = useMemo(() => {
     let list = matrixStudents;
@@ -945,13 +1022,13 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
 
     const thresholdPct = attendancePolicy.min_theory_pct || 75;
     if (statusFilter === 'DEFAULTER') {
-      list = matrixSubjects.length === 0 ? [] : list.filter((st) => parseFloat(st.TotalPresentPercentage || '0') < thresholdPct);
+      list = matrixSubjects.length === 0 ? [] : list.filter((st) => getEffectiveStudentPct(st) < thresholdPct);
     } else if (statusFilter === 'GOOD') {
-      list = matrixSubjects.length === 0 ? [] : list.filter((st) => parseFloat(st.TotalPresentPercentage || '0') >= thresholdPct);
+      list = matrixSubjects.length === 0 ? [] : list.filter((st) => getEffectiveStudentPct(st) >= thresholdPct);
     }
 
     return list;
-  }, [matrixStudents, matrixSubjects, matrixSearchQuery, statusFilter]);
+  }, [matrixStudents, matrixSubjects, matrixSearchQuery, statusFilter, selectedSubjectFilter, displayedSubjects, attendancePolicy.min_theory_pct]);
 
   // Pagination Computations
   const totalPages = useMemo(() => {
@@ -975,14 +1052,14 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
       return { total, defaulters: 0, regular: 0, avgPct: '0.0' };
     }
     const thresholdPct = attendancePolicy.min_theory_pct || 75;
-    const defaulters = matrixStudents.filter((st) => parseFloat(st.TotalPresentPercentage || '0') < thresholdPct).length;
+    const defaulters = matrixStudents.filter((st) => getEffectiveStudentPct(st) < thresholdPct).length;
     const regular = total - defaulters;
     const avgPct =
       total > 0
-        ? (matrixStudents.reduce((acc, st) => acc + (parseFloat(st.TotalPresentPercentage || '0') || 0), 0) / total).toFixed(1)
+        ? (matrixStudents.reduce((acc, st) => acc + getEffectiveStudentPct(st), 0) / total).toFixed(1)
         : '0.0';
     return { total, defaulters, regular, avgPct };
-  }, [matrixStudents, matrixSubjects]);
+  }, [matrixStudents, matrixSubjects, selectedSubjectFilter, displayedSubjects, attendancePolicy.min_theory_pct]);
 
   // Modal Metrics calculation
   const modalMetrics = useMemo(() => {
@@ -1047,25 +1124,11 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     if (sem) setSelectedSem(sem);
     setSelectedSection(sec);
     if (sub) setSelectedSubjectFilter(sub);
-
-    // Live Downstream Synchronization: immediately refresh student attendance matrix
-    fetchLiveAttendanceMatrix({
-      college: colg || undefined,
-      course: crs || undefined,
-      branch: br || undefined,
-      batch: bat || undefined,
-      sem: sem || undefined,
-      section: sec,
-      subject: sub || undefined,
-    });
   };
 
   // Subject Filter Change (Subject Wise or All)
   const handleSubjectFilterChange = (subVal: string) => {
     setSelectedSubjectFilter(subVal);
-    fetchLiveAttendanceMatrix({
-      subject: subVal === 'all' ? undefined : subVal,
-    });
   };
 
   // Quick Date Preset Helper
@@ -1077,7 +1140,6 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     if (preset === 'TODAY') {
       setFromDate(todayStr);
       setToDate(todayStr);
-      fetchLiveAttendanceMatrix({ fdt: todayStr, tdt: todayStr });
     } else if (preset === 'THIS_WEEK') {
       const day = now.getDay();
       const diffToMon = now.getDate() - day + (day === 0 ? -6 : 1);
@@ -1088,35 +1150,20 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
       const tdt = `${sun.getFullYear()}-${pad(sun.getMonth() + 1)}-${pad(sun.getDate())}`;
       setFromDate(fdt);
       setToDate(tdt);
-      fetchLiveAttendanceMatrix({ fdt, tdt });
     } else if (preset === 'THIS_MONTH') {
       const firstDay = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
       const lastDayNum = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
       const lastDay = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(lastDayNum)}`;
       setFromDate(firstDay);
       setToDate(lastDay);
-      fetchLiveAttendanceMatrix({ fdt: firstDay, tdt: lastDay });
     } else if (preset === 'SEMESTER') {
       const firstDay = '2026-07-01';
       const lastDayNum = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
       const lastDay = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(lastDayNum)}`;
       setFromDate(firstDay);
       setToDate(lastDay);
-      fetchLiveAttendanceMatrix({ fdt: firstDay, tdt: lastDay });
     }
   };
-
-  // Filtered Subject Columns: Subject Wise vs All
-  const displayedSubjects = useMemo(() => {
-    if (selectedSubjectFilter === 'all') return matrixSubjects;
-    const filtered = matrixSubjects.filter(
-      (s) =>
-        s.sub_cd === selectedSubjectFilter ||
-        s.sub_name.toLowerCase().trim() === selectedSubjectFilter.toLowerCase().trim() ||
-        s.sub_name.toLowerCase().includes(selectedSubjectFilter.toLowerCase())
-    );
-    return filtered.length > 0 ? filtered : matrixSubjects;
-  }, [matrixSubjects, selectedSubjectFilter]);
 
   // Combined Unique Subject List for Dropdown
   const allAvailableSubjects = useMemo(() => {
@@ -1271,10 +1318,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                 <input
                   type="date"
                   value={fromDate}
-                  onChange={(e) => {
-                    setFromDate(e.target.value);
-                    fetchLiveAttendanceMatrix({ fdt: e.target.value });
-                  }}
+                  onChange={(e) => setFromDate(e.target.value)}
                   className="bg-[#F6F8FC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-1.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
                 />
               </div>
@@ -1286,10 +1330,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                 <input
                   type="date"
                   value={toDate}
-                  onChange={(e) => {
-                    setToDate(e.target.value);
-                    fetchLiveAttendanceMatrix({ tdt: e.target.value });
-                  }}
+                  onChange={(e) => setToDate(e.target.value)}
                   className="bg-[#F6F8FC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-1.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
                 />
               </div>
@@ -1661,27 +1702,31 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
 
                         {/* Total Attendance Percentage */}
                         <td className="py-0.5 px-1.5 text-center border-r border-slate-200 dark:border-slate-800">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded font-black text-[10.5px] shadow-2xs ${
-                              selectedSubjectFilter !== 'all' && displayedSubjects.length === 1 && st.attendance[displayedSubjects[0].sub_name]
-                                ? (st.attendance[displayedSubjects[0].sub_name]!.percentage >= 75
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                    : st.attendance[displayedSubjects[0].sub_name]!.percentage >= 50
-                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                    : 'bg-rose-100 text-rose-800 border border-rose-300')
-                                : (st.TotalPresentPercentage === '—' || displayedSubjects.length === 0
-                                    ? 'bg-slate-100 text-slate-600 border border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                                    : parseFloat(st.TotalPresentPercentage) >= 75
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                    : parseFloat(st.TotalPresentPercentage) >= 50
-                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                    : 'bg-rose-100 text-rose-800 border border-rose-300')
-                            }`}
-                          >
-                            {selectedSubjectFilter !== 'all' && displayedSubjects.length === 1 && st.attendance[displayedSubjects[0].sub_name]
-                              ? `${st.attendance[displayedSubjects[0].sub_name]!.percentage.toFixed(1)}%`
-                              : displayedSubjects.length === 0 ? '—' : st.TotalPresentPercentage}
-                          </span>
+                          {(() => {
+                            const thresholdPct = attendancePolicy.min_theory_pct || 75;
+                            const hasSingleSubAtt =
+                              selectedSubjectFilter !== 'all' &&
+                              displayedSubjects.length === 1 &&
+                              Boolean(st.attendance[displayedSubjects[0].sub_name]);
+                            const pctVal = getEffectiveStudentPct(st);
+                            const isEmptyTotal = displayedSubjects.length === 0 || (!hasSingleSubAtt && st.TotalPresentPercentage === '—');
+                            const badgeCls = isEmptyTotal
+                              ? 'bg-slate-100 text-slate-600 border border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                              : pctVal >= thresholdPct
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : pctVal >= 50
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : 'bg-rose-100 text-rose-800 border border-rose-300';
+                            return (
+                              <span className={`inline-block px-2 py-0.5 rounded font-black text-[10.5px] shadow-2xs ${badgeCls}`}>
+                                {hasSingleSubAtt
+                                  ? `${st.attendance[displayedSubjects[0].sub_name]!.percentage.toFixed(2)}%`
+                                  : displayedSubjects.length === 0
+                                  ? '—'
+                                  : st.TotalPresentPercentage}
+                              </span>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))}

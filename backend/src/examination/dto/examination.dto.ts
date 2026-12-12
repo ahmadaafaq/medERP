@@ -66,6 +66,22 @@ export class CreateExamPaperDto {
   @IsOptional()
   paper_type?: string;
 
+  @IsString()
+  @IsOptional()
+  examMode?: string;
+
+  @IsString()
+  @IsOptional()
+  exam_mode?: string;
+
+  @IsString()
+  @IsOptional()
+  paperMode?: string;
+
+  @IsString()
+  @IsOptional()
+  paper_mode?: string;
+
   @IsNumber()
   @IsOptional()
   durationMinutes?: number;
@@ -290,6 +306,30 @@ export class SubmitResultDto {
   @IsOptional()
   @IsBoolean()
   isPass?: boolean;
+
+  @IsOptional()
+  @IsString()
+  examMode?: string;
+
+  @IsOptional()
+  @IsString()
+  exam_mode?: string;
+
+  @IsOptional()
+  @IsString()
+  subjectId?: string;
+
+  @IsOptional()
+  @IsString()
+  subject_id?: string;
+
+  @IsOptional()
+  @IsString()
+  subjectCode?: string;
+
+  @IsOptional()
+  @IsString()
+  subject_code?: string;
 }
 
 

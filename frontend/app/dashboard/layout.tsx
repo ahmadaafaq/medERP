@@ -101,8 +101,12 @@ export default function DashboardRootLayout({
           });
           setAuthStatus('denied');
         }
-      } catch (err) {
+      } catch (err: any) {
         console.warn('DashboardRootLayout permission check error:', err);
+        if (err?.message === 'SESSION_UNAUTHORIZED') {
+          router.replace(`/login?college=${encodeURIComponent(tenantSlug)}`);
+          return;
+        }
         // Fallback: If network error occurs while checking, avoid total lockout if on own overview
         if (
           (roleUpper === 'ADMIN' && pathname === '/dashboard/admin') ||
@@ -115,6 +119,13 @@ export default function DashboardRootLayout({
         ) {
           setAuthStatus('authorized');
         } else {
+          setDeniedDetails({
+            pathname: pathname || '',
+            moduleLabel: 'Authorization Check',
+            reason: 'Unable to verify module permissions because the server did not respond. Please refresh in a moment.',
+            userRole: roleUpper,
+            tenantSlug,
+          });
           setAuthStatus('denied');
         }
       }

@@ -534,28 +534,34 @@ export async function getRolePermissionsForTenant(
   tenantSlug: string,
   role: string,
   forceRefresh = false
-): Promise<Set<string>> {
+): Promise<Set<string> | null> {
   const cleanSlug = tenantSlug.replace(/^tenant_/, '').replace(/^tenant-/, '').trim() || 'srms-cet-bareilly';
   const targetRole = normalizeRole(role);
   const cacheKey = `${cleanSlug}:${targetRole}`;
 
   if (!forceRefresh && permissionsMemoryCache[cacheKey]) {
     const cached = permissionsMemoryCache[cacheKey];
-    if (Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    if (cached.keys.size > 0 && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       return cached.keys;
     }
   }
 
-  // Also check sessionStorage
-  if (!forceRefresh && typeof window !== 'undefined') {
+  // Also check sessionStorage (ignore poisoned empty arrays so failed fetches never stick for 10 min)
+  let staleKeys: Set<string> | null = null;
+  if (typeof window !== 'undefined') {
     try {
       const stored = sessionStorage.getItem(`med_perms_${cacheKey}`);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Date.now() - parsed.timestamp < CACHE_TTL_MS) {
+        if (parsed && Array.isArray(parsed.keys) && parsed.keys.length > 0) {
           const keys = new Set<string>(parsed.keys);
-          permissionsMemoryCache[cacheKey] = { keys, timestamp: parsed.timestamp };
-          return keys;
+          staleKeys = keys;
+          if (!forceRefresh && Date.now() - parsed.timestamp < CACHE_TTL_MS) {
+            permissionsMemoryCache[cacheKey] = { keys, timestamp: parsed.timestamp };
+            return keys;
+          }
+        } else if (parsed && Array.isArray(parsed.keys) && parsed.keys.length === 0) {
+          sessionStorage.removeItem(`med_perms_${cacheKey}`);
         }
       }
     } catch {
@@ -563,27 +569,70 @@ export async function getRolePermissionsForTenant(
     }
   }
 
+  const authToken =
+    typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+
+  const fetchPermForRole = async (r: string, attempt = 0): Promise<{ ok: boolean; status: number; data: any } | null> => {
+    const headers: Record<string, string> = {
+      'x-tenant-slug': cleanSlug,
+    };
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    if (forceRefresh) {
+      headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+      headers['Pragma'] = 'no-cache';
+    }
+    try {
+      const res = await fetch(
+        `/api/firms/${cleanSlug}/role-permissions?role=${r}${forceRefresh ? `&_t=${Date.now()}` : ''}`,
+        {
+          cache: forceRefresh ? 'no-store' : 'default',
+          credentials: 'include',
+          headers,
+        }
+      );
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return fetchPermForRole(r, attempt + 1);
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status, data: null };
+      }
+      const json = await res.json();
+      return { ok: true, status: res.status, data: json };
+    } catch {
+      if (attempt < 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return fetchPermForRole(r, attempt + 1);
+      }
+      return null;
+    }
+  };
+
   try {
     const rolesToFetch = targetRole === 'HOD' ? ['HOD', 'FACULTY'] : [targetRole];
-    const responses = await Promise.all(
-      rolesToFetch.map(r =>
-        fetch(`/api/firms/${cleanSlug}/role-permissions?role=${r}${forceRefresh ? `&_t=${Date.now()}` : ''}`, {
-          cache: forceRefresh ? 'no-store' : 'default',
-          ...(forceRefresh
-            ? {
-                headers: {
-                  'Cache-Control': 'no-cache, no-store, must-revalidate',
-                  Pragma: 'no-cache',
-                },
-              }
-            : {}),
-        }).then(res => (res.ok ? res.json() : null)).catch(() => null)
-      )
-    );
+    const results = await Promise.all(rolesToFetch.map((r) => fetchPermForRole(r)));
+
+    const hasOk = results.some((r) => r && r.ok);
+    const hasUnauthorized = results.some((r) => r && !r.ok && r.status === 401);
+
+    if (!hasOk) {
+      if (hasUnauthorized) {
+        console.warn(`[routeRegistry] Unauthorized (401) fetching permissions for ${cacheKey}`);
+        throw new Error('SESSION_UNAUTHORIZED');
+      }
+      // Transient backend restart / network error: fall back to last verified cached keys if available
+      if (staleKeys && staleKeys.size > 0) {
+        return staleKeys;
+      }
+      throw new Error('PERMISSIONS_FETCH_FAILED');
+    }
 
     let combinedList: any[] = [];
-    responses.forEach(json => {
-      if (!json) return;
+    results.forEach((res) => {
+      if (!res || !res.ok || !res.data) return;
+      const json = res.data;
       const list = Array.isArray(json.data) ? json.data : Array.isArray(json) ? json : [];
       combinedList = combinedList.concat(list);
     });
@@ -642,24 +691,28 @@ export async function getRolePermissionsForTenant(
       ].forEach(k => expandedKeys.add(k));
     }
 
-    const cacheEntry = { keys: expandedKeys, timestamp: Date.now() };
-    permissionsMemoryCache[cacheKey] = cacheEntry;
+    if (expandedKeys.size > 0) {
+      const cacheEntry = { keys: expandedKeys, timestamp: Date.now() };
+      permissionsMemoryCache[cacheKey] = cacheEntry;
 
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem(
-          `med_perms_${cacheKey}`,
-          JSON.stringify({ keys: Array.from(expandedKeys), timestamp: Date.now() })
-        );
-      } catch {}
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem(
+            `med_perms_${cacheKey}`,
+            JSON.stringify({ keys: Array.from(expandedKeys), timestamp: Date.now() })
+          );
+        } catch {}
+      }
     }
 
     return expandedKeys;
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.message === 'SESSION_UNAUTHORIZED' || err?.message === 'PERMISSIONS_FETCH_FAILED') {
+      throw err;
+    }
     console.warn(`[routeRegistry] Could not fetch permissions for ${cacheKey}:`, err);
+    throw err;
   }
-
-  return new Set<string>();
 }
 
 /**

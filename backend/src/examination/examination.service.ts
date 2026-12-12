@@ -29,11 +29,66 @@ import {
 @Injectable()
 export class ExaminationService {
   private readonly logger = new Logger(ExaminationService.name);
+  private static readonly ensuredExamMarksSchemas = new Set<string>();
+  private static readonly inFlightExamMarksEnsure = new Map<string, Promise<void>>();
+  private static readonly ensuredPaperModeSchemas = new Set<string>();
+  private static readonly inFlightPaperModeEnsure = new Map<string, Promise<void>>();
 
   constructor(private readonly tenantSchemaService: TenantSchemaService) { }
 
+  private async ensurePaperModeColumn(slug: string) {
+    const resolved = this.tenantSchemaService.resolveTenantSlug(slug);
+    if (!resolved) return;
+    const schema = `tenant_${resolved}`;
+    if (ExaminationService.ensuredPaperModeSchemas.has(schema)) return;
+    if (ExaminationService.inFlightPaperModeEnsure.has(schema)) {
+      return await ExaminationService.inFlightPaperModeEnsure.get(schema);
+    }
+
+    const promise = (async () => {
+      const ds = this.tenantSchemaService.getDataSource();
+      try {
+        const exists = await ds
+          .query(
+            `SELECT 1 FROM information_schema.columns
+             WHERE table_schema = $1 AND table_name = 'examination_papers' AND column_name = 'exam_mode'
+             LIMIT 1`,
+            [schema],
+          )
+          .catch(() => []);
+        if (exists.length === 0) {
+          await ds
+            .query(`ALTER TABLE "${schema}".examination_papers ADD COLUMN IF NOT EXISTS exam_mode VARCHAR(30)`)
+            .catch(() => { });
+        }
+        ExaminationService.ensuredPaperModeSchemas.add(schema);
+      } finally {
+        ExaminationService.inFlightPaperModeEnsure.delete(schema);
+      }
+    })();
+
+    ExaminationService.inFlightPaperModeEnsure.set(schema, promise);
+    return await promise;
+  }
+
+  private inferExamModeFromPaper(name?: string, code?: string, paperType?: string): string {
+    const hay = `${name || ''} ${code || ''}`.trim();
+    if (!hay) return (paperType || '').toUpperCase() === 'PRACTICAL' ? 'INT' : '';
+    if (/\b(2nd|second|ii)\s*(sess|sessional)\b|\bsess(?:ional)?[\s\-_]*(?:2|ii)\b/i.test(hay)) return '2ND SESSIONAL';
+    if (/\b(1st|first|i)\s*(sess|sessional)\b|\bsess(?:ional)?[\s\-_]*(?:1|i)\b|\bsessional\b/i.test(hay)) return '1ST SESSIONAL';
+    if (/\bpre[\s\-_]*u(?:niv(?:ersity)?)?\b/i.test(hay)) return 'PREU';
+    if (/\bext[\s\-_]*u(?:niv(?:ersity)?)?\b|\bexternal\s*univ/i.test(hay)) return 'EXTU';
+    if (/\bmid[\s\-_]*(?:term|sem)?\b/i.test(hay)) return 'MID';
+    if (/\bunit\s*test\b|\bunit\s*exam\b|\but[\s\-_]*[123]?\b|-t\d+\b/i.test(hay)) return 'UT';
+    if ((paperType || '').toUpperCase() === 'PRACTICAL' || /\bpractical\b|\blab\b/i.test(hay)) return 'INT';
+    return '';
+  }
+
   async createPaper(tenantSlug: string, dto: CreateExamPaperDto, user?: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
+    const rawExamMode = dto.examMode ?? dto.exam_mode ?? dto.paperMode ?? dto.paper_mode;
+    const normalizedExamMode = rawExamMode ? this.normalizeExamTypeKey(rawExamMode) : '';
     const sectionsJson = JSON.stringify(dto.sections || []);
     const userId = user?.userId || user?.sub || user?.id || (dto as any).createdBy || (dto as any).facultyId || null;
     const validUserId = userId && this.isUUID(userId) ? userId : null;
@@ -202,9 +257,10 @@ export class ExaminationService {
                question_remarks = COALESCE($22::jsonb, question_remarks), 
                paper_set = COALESCE($23, paper_set),
                target_sections = COALESCE($24::jsonb, target_sections),
-               created_by = COALESCE($25::uuid, created_by), 
+               created_by = COALESCE($25::uuid, created_by),
+               exam_mode = COALESCE($26, exam_mode),
                updated_at = NOW()
-           WHERE id = $26 RETURNING *`,
+           WHERE id = $27 RETURNING *`,
           [
             dto.code || null,
             dto.name || null,
@@ -231,6 +287,7 @@ export class ExaminationService {
             paperSet,
             targetSectionsJson,
             validUserId,
+            normalizedExamMode || null,
             targetId,
           ],
         );
@@ -247,6 +304,9 @@ export class ExaminationService {
       const targetSections = dto.targetSections || dto.target_sections || ['All'];
       const targetSectionsJson = JSON.stringify(Array.isArray(targetSections) ? targetSections : [targetSections]);
 
+      const effectiveInsertExamMode =
+        normalizedExamMode || this.inferExamModeFromPaper(dto.name, dto.code, dto.type) || null;
+
       if (validId) {
         const res = await this.tenantSchemaService.queryInTenant(
           slug,
@@ -254,8 +314,8 @@ export class ExaminationService {
             id, code, name, subject_id, batch_id, exam_date, max_marks, passing_marks, 
             type, duration_minutes, sections, status, department_id, colg_cd, course_cd, 
             branch_cd, batch_cd, semester, section, academic_year, version, hod_remarks, 
-            question_remarks, paper_set, target_sections, created_by, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25::jsonb, $26, NOW(), NOW()) RETURNING *`,
+            question_remarks, paper_set, target_sections, created_by, exam_mode, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24, $25::jsonb, $26, $27, NOW(), NOW()) RETURNING *`,
           [
             validId,
             dto.code,
@@ -283,6 +343,7 @@ export class ExaminationService {
             paperSet,
             targetSectionsJson,
             validUserId,
+            effectiveInsertExamMode,
           ],
         );
         return res[0];
@@ -294,8 +355,8 @@ export class ExaminationService {
           code, name, subject_id, batch_id, exam_date, max_marks, passing_marks, 
           type, duration_minutes, sections, status, department_id, colg_cd, course_cd, 
           branch_cd, batch_cd, semester, section, academic_year, version, hod_remarks, 
-          question_remarks, paper_set, target_sections, created_by, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23, $24::jsonb, $25, NOW(), NOW()) RETURNING *`,
+          question_remarks, paper_set, target_sections, created_by, exam_mode, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23, $24::jsonb, $25, $26, NOW(), NOW()) RETURNING *`,
         [
           dto.code,
           dto.name,
@@ -322,6 +383,7 @@ export class ExaminationService {
           paperSet,
           targetSectionsJson,
           validUserId,
+          effectiveInsertExamMode,
         ],
       );
       return res[0];
@@ -513,6 +575,7 @@ export class ExaminationService {
    */
   async duplicatePaper(tenantSlug: string, paperId: string, user: any, options?: { targetSet?: string; asTemplate?: boolean }) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     const existing = await this.tenantSchemaService.queryInTenant(
       slug,
       `SELECT * FROM examination_papers WHERE id::text = $1 LIMIT 1`,
@@ -533,10 +596,10 @@ export class ExaminationService {
       slug,
       `INSERT INTO examination_papers (
         code, name, subject_id, batch_id, exam_date, max_marks, passing_marks, 
-        type, duration_minutes, sections, status, department_id, colg_cd, course_cd, 
+        type, exam_mode, duration_minutes, sections, status, department_id, colg_cd, course_cd, 
         branch_cd, batch_cd, semester, section, academic_year, version, paper_set, 
         target_sections, created_by, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'DRAFT', $11, $12, $13, $14, $15, $16, $17, $18, 1, $19, $20::jsonb, $21, NOW(), NOW())
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 'DRAFT', $12, $13, $14, $15, $16, $17, $18, $19, 1, $20, $21::jsonb, $22, NOW(), NOW())
       RETURNING *`,
       [
         newCode,
@@ -547,6 +610,7 @@ export class ExaminationService {
         p.max_marks,
         p.passing_marks,
         p.type,
+        p.exam_mode || this.inferExamModeFromPaper(p.name, p.code, p.type) || null,
         p.duration_minutes,
         JSON.stringify(p.sections || []),
         p.department_id,
@@ -586,6 +650,7 @@ export class ExaminationService {
     user?: any,
   ) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     const whereClauses: string[] = [];
     const params: any[] = [];
     let pIdx = 1;
@@ -767,6 +832,7 @@ export class ExaminationService {
 
   async getPaperById(tenantSlug: string, id: string, user?: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     const res = await this.tenantSchemaService.queryInTenant(
       slug,
       `SELECT p.*, 
@@ -823,6 +889,7 @@ export class ExaminationService {
 
   async submitResult(tenantSlug: string, userId: string | null, dto: SubmitResultDto) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     const validUserId = userId && this.isUUID(userId) ? userId : null;
     const qMarksJson = JSON.stringify(dto.questionMarks || {});
     const subMarksJson = JSON.stringify(dto.subPartMarks || {});
@@ -882,6 +949,7 @@ export class ExaminationService {
 
       // 2. Resolve paper UUID from database (by UUID, Code, or Name)
       let realPaperId: string | null = null;
+      let paperRow: any = null;
       let passingMarks = 32;
       let paperMaxMarks = 80;
       let paperSections: any[] = [];
@@ -889,7 +957,9 @@ export class ExaminationService {
 
       const paperRes = await this.tenantSchemaService.queryInTenant(
         slug,
-        `SELECT id, code, name, sections, max_marks, passing_marks FROM examination_papers 
+        `SELECT id, code, name, sections, max_marks, passing_marks, type, exam_mode,
+                subject_id, department_id, colg_cd, course_cd, branch_cd, batch_cd, batch_id, semester, section
+         FROM examination_papers 
          WHERE (id::text = $1 AND $1 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
             OR code = $2 
             OR code = $1
@@ -899,26 +969,31 @@ export class ExaminationService {
       );
 
       if (paperRes && paperRes.length > 0) {
-        realPaperId = paperRes[0].id;
-        passingMarks = paperRes[0]?.passing_marks ? Number(paperRes[0].passing_marks) : 32;
-        paperMaxMarks = paperRes[0]?.max_marks ? Number(paperRes[0].max_marks) : 80;
-        if (paperRes[0].sections) {
-          paperSections = typeof paperRes[0].sections === 'string'
-            ? JSON.parse(paperRes[0].sections)
-            : paperRes[0].sections;
+        paperRow = paperRes[0];
+        realPaperId = paperRow.id;
+        passingMarks = paperRow?.passing_marks ? Number(paperRow.passing_marks) : 32;
+        paperMaxMarks = paperRow?.max_marks ? Number(paperRow.max_marks) : 80;
+        if (paperRow.sections) {
+          paperSections = typeof paperRow.sections === 'string'
+            ? JSON.parse(paperRow.sections)
+            : paperRow.sections;
         }
       }
 
       // Auto-create paper if not yet in database
       if (!realPaperId) {
+        const requestedMode = this.normalizeExamTypeKey(dto.examMode || dto.exam_mode) ||
+          this.inferExamModeFromPaper(dto.paperCode || 'Examination Paper', paperCodeOrId) ||
+          null;
         const insertPaper = await this.tenantSchemaService.queryInTenant(
           slug,
-          `INSERT INTO examination_papers (code, name, max_marks, passing_marks, type, duration_minutes)
-           VALUES ($1, $2, 80, 32, 'THEORY', 60)
-           RETURNING id, passing_marks`,
-          [paperCodeOrId || 'EXAM-PAPER-01', dto.paperCode || 'Examination Paper'],
+          `INSERT INTO examination_papers (code, name, max_marks, passing_marks, type, exam_mode, duration_minutes)
+           VALUES ($1, $2, 80, 32, 'THEORY', $3, 60)
+           RETURNING *`,
+          [paperCodeOrId || 'EXAM-PAPER-01', dto.paperCode || 'Examination Paper', requestedMode],
         );
-        realPaperId = insertPaper[0]?.id;
+        paperRow = insertPaper[0] || null;
+        realPaperId = paperRow?.id;
         passingMarks = 32;
       }
 
@@ -968,7 +1043,8 @@ export class ExaminationService {
                 let anySubAttempted = false;
                 for (const sq of q.subQuestions) {
                   const sqKey = `${qId}_${sq.id}`;
-                  const val = subMarks[sqKey] ?? subMarks[sq.id];
+                  const sqAltKey = `${qId}___${sq.id}`;
+                  const val = subMarks[sqKey] ?? subMarks[sqAltKey] ?? subMarks[sq.id];
                   if (val !== undefined && val !== null && val !== '' && !isNaN(Number(val))) {
                     subSum += Number(val);
                     anySubAttempted = true;
@@ -1101,17 +1177,397 @@ export class ExaminationService {
           JSON.stringify(skippedIdsList),
         ],
       );
-      return res[0];
+      const effectiveReportMax = effectiveMax > 0 ? effectiveMax : paperMaxMarks;
+      const syncedMeta = await this.syncEvaluatedResultToExamMarksBulk(
+        slug,
+        validUserId,
+        realStudentId,
+        paperRow,
+        dto,
+        finalMarksObtained,
+        effectiveReportMax,
+      ).catch((err) => {
+        this.logger.warn(`exam_marks_bulk sync skipped: ${err?.message || err}`);
+        return { synced: false, examMode: null };
+      });
+
+      return {
+        ...(res[0] || {}),
+        exam_mode: syncedMeta.examMode || paperRow?.exam_mode || null,
+        report_synced: Boolean(syncedMeta.synced),
+      };
     } catch (error: any) {
       this.logger.error(`submitResult error: ${error.message}`, error.stack);
       throw new BadRequestException(error.message || String(error));
     }
   }
 
+  private async resolveSubjectForPaper(
+    schema: string,
+    candidateIdOrCode: string | null | undefined,
+    paperCode?: string | null,
+    paperName?: string | null,
+    paperCourseCd?: string | null,
+    paperSemester?: string | null,
+  ): Promise<any | null> {
+    const ds = this.tenantSchemaService.getDataSource();
+    const subjects: any[] = await ds
+      .query(
+        `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, batch_id, semester, sem_cd
+         FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true`,
+      )
+      .catch(() =>
+        ds
+          .query(
+            `SELECT id, code, name, course_cd, branch_cd, department_id, semester
+             FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true`,
+          )
+          .catch(() => []),
+      );
+    if (!subjects || subjects.length === 0) return null;
+
+    const cand = String(candidateIdOrCode || '').trim().toLowerCase();
+    const pCode = String(paperCode || '').trim().toLowerCase();
+    const pName = String(paperName || '').trim().toLowerCase();
+    const pCourse = String(paperCourseCd || '').trim().toLowerCase();
+    const pSem = String(paperSemester || '').replace(/\D/g, '').trim();
+
+    if (cand) {
+      const byId = subjects.find((s) => String(s.id || '').toLowerCase() === cand);
+      if (byId) return byId;
+      const byExactCode = subjects.find((s) => String(s.code || '').trim().toLowerCase() === cand);
+      if (byExactCode) return byExactCode;
+    }
+
+    if (pCode) {
+      const prefixMatches = subjects
+        .filter((s) => {
+          const sc = String(s.code || '').trim().toLowerCase();
+          return sc.length >= 2 && (pCode === sc || pCode.startsWith(`${sc}-`) || pCode.startsWith(`${sc}_`) || pCode.startsWith(sc));
+        })
+        .sort((a, b) => {
+          const aScore =
+            (pCourse && String(a.course_cd || '').toLowerCase() === pCourse ? 4 : 0) +
+            (pSem && String(a.sem_cd || a.semester || '').replace(/\D/g, '') === pSem ? 2 : 0) +
+            String(a.code || '').length / 100;
+          const bScore =
+            (pCourse && String(b.course_cd || '').toLowerCase() === pCourse ? 4 : 0) +
+            (pSem && String(b.sem_cd || b.semester || '').replace(/\D/g, '') === pSem ? 2 : 0) +
+            String(b.code || '').length / 100;
+          return bScore - aScore;
+        });
+      if (prefixMatches[0]) return prefixMatches[0];
+    }
+
+    if (pName) {
+      const nameMatches = subjects
+        .filter((s) => {
+          const sn = String(s.name || '').trim().toLowerCase();
+          return sn.length >= 4 && pName.includes(sn);
+        })
+        .sort((a, b) => {
+          const aScore =
+            (pCourse && String(a.course_cd || '').toLowerCase() === pCourse ? 50 : 0) +
+            (pSem && String(a.sem_cd || a.semester || '').replace(/\D/g, '') === pSem ? 25 : 0) +
+            String(a.name || '').length;
+          const bScore =
+            (pCourse && String(b.course_cd || '').toLowerCase() === pCourse ? 50 : 0) +
+            (pSem && String(b.sem_cd || b.semester || '').replace(/\D/g, '') === pSem ? 25 : 0) +
+            String(b.name || '').length;
+          return bScore - aScore;
+        });
+      if (nameMatches[0]) return nameMatches[0];
+    }
+
+    return null;
+  }
+
+  private async syncEvaluatedResultToExamMarksBulk(
+    slug: string,
+    markedByUserId: string | null,
+    studentId: string | null,
+    paperRow: any,
+    dto: SubmitResultDto,
+    marksObtained: number,
+    totalMarks: number,
+  ): Promise<{ synced: boolean; examMode: string | null }> {
+    if (!studentId || !paperRow) {
+      return { synced: false, examMode: null };
+    }
+
+    const schema = `tenant_${slug}`;
+    const explicitMode = this.normalizeExamTypeKey(dto.examMode || dto.exam_mode || paperRow.exam_mode);
+    const effectiveExamMode =
+      explicitMode ||
+      this.inferExamModeFromPaper(paperRow.name, paperRow.code, paperRow.type);
+    if (!effectiveExamMode) {
+      return { synced: false, examMode: null };
+    }
+
+    if (!paperRow.exam_mode && paperRow.id) {
+      await this.tenantSchemaService
+        .queryInTenant(
+          slug,
+          `UPDATE examination_papers SET exam_mode = $1 WHERE id::text = $2 AND COALESCE(exam_mode, '') = ''`,
+          [effectiveExamMode, String(paperRow.id)],
+        )
+        .catch(() => { });
+    }
+
+    const subjRow = await this.resolveSubjectForPaper(
+      schema,
+      dto.subjectId || dto.subject_id || paperRow.subject_id || dto.subjectCode || dto.subject_code,
+      paperRow.code,
+      paperRow.name,
+      paperRow.course_cd,
+      paperRow.semester,
+    );
+    if (!subjRow?.id) {
+      return { synced: false, examMode: effectiveExamMode };
+    }
+
+    const ds = this.tenantSchemaService.getDataSource();
+    const stuCtxRows = await ds
+      .query(
+        `SELECT s.id, s.course_cd, s.branch_id, s.department_id, s.batch_id, s.batch_cd,
+                s.admission_year, s.section_id,
+                sa.course_code AS sa_course_code,
+                sa.branch_code AS sa_branch_code,
+                sa.batch_code AS sa_batch_code,
+                sec.code AS sec_code,
+                sec.name AS sec_name
+         FROM "${schema}".students s
+         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text
+         LEFT JOIN "${schema}".sections sec ON sec.id::text = s.section_id::text
+         WHERE s.id::text = $1
+         LIMIT 1`,
+        [String(studentId)],
+      )
+      .catch(() =>
+        ds
+          .query(
+            `SELECT id, course_cd, branch_id, department_id, batch_id, batch_cd, admission_year, section_id
+             FROM "${schema}".students WHERE id::text = $1 LIMIT 1`,
+            [String(studentId)],
+          )
+          .catch(() => []),
+      );
+    const stuCtx = stuCtxRows[0] || {};
+
+    const courseCd = String(
+      paperRow.course_cd || subjRow.course_cd || stuCtx.course_cd || stuCtx.sa_course_code || '',
+    ).trim();
+
+    let branchCd = String(
+      paperRow.branch_cd || subjRow.branch_cd || stuCtx.sa_branch_code || '',
+    ).trim();
+    if (!branchCd || this.isUUID(branchCd)) {
+      const deptCandidate = subjRow.department_id || paperRow.department_id || stuCtx.department_id || stuCtx.branch_id;
+      if (deptCandidate) {
+        const deptRows = await ds
+          .query(
+            `SELECT code, branch_cd FROM "${schema}".departments WHERE id::text = $1 LIMIT 1`,
+            [String(deptCandidate)],
+          )
+          .catch(() => []);
+        branchCd = String(deptRows[0]?.branch_cd || deptRows[0]?.code || branchCd || '').trim();
+      }
+    }
+
+    let batchCd = String(
+      paperRow.batch_cd || subjRow.batch_cd || stuCtx.batch_cd || stuCtx.sa_batch_code || '',
+    ).trim();
+    if (!batchCd || this.isUUID(batchCd)) {
+      const batchCandidate = batchCd || paperRow.batch_id || subjRow.batch_id || stuCtx.batch_id;
+      if (batchCandidate) {
+        const bRows = await ds
+          .query(
+            `SELECT batch_cd, code, year FROM "${schema}".batches WHERE id::text = $1 LIMIT 1`,
+            [String(batchCandidate)],
+          )
+          .catch(() => []);
+        batchCd = String(bRows[0]?.batch_cd || bRows[0]?.code || bRows[0]?.year || stuCtx.admission_year || '').trim();
+      }
+    }
+
+    const semCd =
+      String(paperRow.semester || subjRow.sem_cd || subjRow.semester || '1')
+        .replace(/\D/g, '')
+        .trim() || '1';
+
+    let secCd = String(paperRow.section || '').trim();
+    if (!secCd || /^all(\s+sections)?$/i.test(secCd)) {
+      secCd = String(stuCtx.sec_code || stuCtx.sec_name || 'ALL').trim() || 'ALL';
+    }
+
+    await this.ensureExamMarksTable(slug);
+
+    const obtVal = Math.max(0, Number(Number(marksObtained || 0).toFixed(2)));
+    const totVal = Math.max(0.01, Number(Number(totalMarks || 100).toFixed(2)));
+
+    await ds.query(
+      `INSERT INTO "${schema}".exam_marks_bulk (
+         id, student_id, subject_id, subject_code, exam_type, obt_marks, total_marks,
+         course_cd, branch_cd, batch_cd, sem_cd, sec_cd, marked_by, created_at, updated_at
+       ) VALUES (
+         gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW()
+       )
+       ON CONFLICT (student_id, subject_id, exam_type, sem_cd)
+       DO UPDATE SET
+         subject_code = EXCLUDED.subject_code,
+         obt_marks = EXCLUDED.obt_marks,
+         total_marks = EXCLUDED.total_marks,
+         course_cd = COALESCE(NULLIF(EXCLUDED.course_cd, ''), "${schema}".exam_marks_bulk.course_cd),
+         branch_cd = COALESCE(NULLIF(EXCLUDED.branch_cd, ''), "${schema}".exam_marks_bulk.branch_cd),
+         batch_cd = COALESCE(NULLIF(EXCLUDED.batch_cd, ''), "${schema}".exam_marks_bulk.batch_cd),
+         sec_cd = COALESCE(NULLIF(EXCLUDED.sec_cd, ''), "${schema}".exam_marks_bulk.sec_cd),
+         marked_by = EXCLUDED.marked_by,
+         updated_at = NOW()`,
+      [
+        studentId,
+        subjRow.id,
+        String(subjRow.code || paperRow.code || ''),
+        effectiveExamMode,
+        obtVal,
+        totVal,
+        courseCd || null,
+        branchCd || null,
+        batchCd || null,
+        semCd,
+        secCd,
+        markedByUserId,
+      ],
+    );
+
+    return { synced: true, examMode: effectiveExamMode };
+  }
+
+  private async fetchSyncedPaperResultsForMarksReport(slug: string, studentId?: string): Promise<any[]> {
+    const schema = `tenant_${slug}`;
+    const ds = this.tenantSchemaService.getDataSource();
+    const params: any[] = [];
+    const studentFilter = studentId ? `AND r.student_id::text = $1` : '';
+    if (studentId) params.push(String(studentId));
+
+    return ds
+      .query(
+        `SELECT r.id, r.student_id::text AS student_id, p.subject_id::text AS subject_id,
+                COALESCE(NULLIF(sub.code, ''), p.code, p.subject_id::text) AS subject_code,
+                COALESCE(NULLIF(sub.sub_addinfo, ''), '') AS subject_addinfo,
+                COALESCE(sub.name, p.name, p.code, 'Subject') AS subject_name,
+                sub.department_id::text AS sub_department_id,
+                sub.course_cd AS sub_course_cd,
+                sub.branch_cd AS sub_branch_cd,
+                sub.semester AS sub_semester,
+                UPPER(TRIM(p.exam_mode)) AS exam_type,
+                r.marks_obtained AS obt_marks,
+                COALESCE(NULLIF(r.effective_max, 0), NULLIF(p.max_marks, 0), 100) AS total_marks,
+                COALESCE(NULLIF(p.course_cd, ''), sub.course_cd, st.course_cd, sa.course_code, '') AS course_cd,
+                COALESCE(NULLIF(p.branch_cd, ''), sub.branch_cd, sa.branch_code, '') AS branch_cd,
+                COALESCE(NULLIF(p.batch_cd, ''), st.batch_cd, sa.batch_code, st.admission_year::text, '') AS batch_cd,
+                COALESCE(NULLIF(regexp_replace(COALESCE(p.semester::text, sub.semester::text, '1'), '[^0-9]', '', 'g'), ''), '1') AS sem_cd,
+                COALESCE(NULLIF(NULLIF(p.section, ''), 'All'), sec.code, sec.name, 'ALL') AS sec_cd,
+                r.entered_by::text AS marked_by,
+                COALESCE(r.updated_at, r.created_at) AS updated_at,
+                st.rollno, st.registration_no, st.name AS student_name,
+                st.department_id::text AS st_department_id,
+                COALESCE(sa.branch_id::text, st.branch_id::text) AS st_branch_id,
+                sa.branch_code AS sa_branch_code,
+                sa.branch_name AS sa_branch_name,
+                COALESCE(sa.batch_id::text, st.batch_id::text) AS st_batch_id,
+                st.section_id::text AS st_section_id,
+                sec.code AS st_section_code,
+                sec.name AS st_section_name
+         FROM "${schema}".student_results r
+         JOIN "${schema}".examination_papers p ON p.id::text = r.paper_id::text
+         JOIN "${schema}".students st ON st.id::text = r.student_id::text
+         LEFT JOIN "${schema}".subjects sub ON sub.id::text = p.subject_id::text
+         LEFT JOIN "${schema}".sections sec ON sec.id::text = st.section_id::text
+         LEFT JOIN (
+           SELECT DISTINCT ON (student_id::text)
+                  student_id::text AS student_id_txt,
+                  course_code, branch_id, branch_code, branch_name, batch_id, batch_code
+           FROM "${schema}".student_admissions
+           ORDER BY student_id::text
+         ) sa ON sa.student_id_txt = st.id::text
+         WHERE COALESCE(st.is_active, true) = true
+           AND COALESCE(TRIM(p.exam_mode), '') <> ''
+           AND p.subject_id IS NOT NULL
+           ${studentFilter}
+         ORDER BY COALESCE(r.updated_at, r.created_at) DESC`,
+        params,
+      )
+      .catch(() =>
+        ds
+          .query(
+            `SELECT r.id, r.student_id::text AS student_id, p.subject_id::text AS subject_id,
+                    COALESCE(NULLIF(sub.code, ''), p.code, p.subject_id::text) AS subject_code,
+                    '' AS subject_addinfo,
+                    COALESCE(sub.name, p.name, p.code, 'Subject') AS subject_name,
+                    sub.department_id::text AS sub_department_id,
+                    sub.course_cd AS sub_course_cd,
+                    sub.branch_cd AS sub_branch_cd,
+                    sub.semester AS sub_semester,
+                    UPPER(TRIM(p.exam_mode)) AS exam_type,
+                    r.marks_obtained AS obt_marks,
+                    COALESCE(NULLIF(r.effective_max, 0), NULLIF(p.max_marks, 0), 100) AS total_marks,
+                    COALESCE(NULLIF(p.course_cd, ''), sub.course_cd, st.course_cd, '') AS course_cd,
+                    COALESCE(NULLIF(p.branch_cd, ''), sub.branch_cd, '') AS branch_cd,
+                    COALESCE(NULLIF(p.batch_cd, ''), st.batch_cd, st.admission_year::text, '') AS batch_cd,
+                    COALESCE(NULLIF(regexp_replace(COALESCE(p.semester::text, sub.semester::text, '1'), '[^0-9]', '', 'g'), ''), '1') AS sem_cd,
+                    COALESCE(NULLIF(NULLIF(p.section, ''), 'All'), 'ALL') AS sec_cd,
+                    r.entered_by::text AS marked_by,
+                    r.created_at AS updated_at,
+                    st.rollno, st.registration_no, st.name AS student_name,
+                    st.department_id::text AS st_department_id,
+                    st.branch_id::text AS st_branch_id,
+                    '' AS sa_branch_code,
+                    '' AS sa_branch_name,
+                    st.batch_id::text AS st_batch_id,
+                    '' AS st_section_id,
+                    '' AS st_section_code,
+                    '' AS st_section_name
+             FROM "${schema}".student_results r
+             JOIN "${schema}".examination_papers p ON p.id::text = r.paper_id::text
+             JOIN "${schema}".students st ON st.id::text = r.student_id::text
+             LEFT JOIN "${schema}".subjects sub ON sub.id::text = p.subject_id::text
+             WHERE COALESCE(st.is_active, true) = true
+               AND COALESCE(TRIM(p.exam_mode), '') <> ''
+               AND p.subject_id IS NOT NULL
+               ${studentFilter}
+             ORDER BY r.created_at DESC`,
+            params,
+          )
+          .catch(() => []),
+      );
+  }
+
+  private mergeSyncedPaperRows(bulkRows: any[], paperResultRows: any[]): any[] {
+    if (!paperResultRows || paperResultRows.length === 0) return bulkRows;
+    const seen = new Set<string>();
+    const makeKey = (r: any) => {
+      const sem = String(r.sem_cd || '1').replace(/\D/g, '').trim() || '1';
+      return `${String(r.student_id || '')}::${String(r.subject_id || '')}::${this.normalizeExamTypeKey(r.exam_type)}::${sem}`;
+    };
+    for (const r of bulkRows) {
+      seen.add(makeKey(r));
+    }
+    const merged = [...bulkRows];
+    for (const r of paperResultRows) {
+      const exKey = this.normalizeExamTypeKey(r.exam_type);
+      if (!exKey) continue;
+      const k = makeKey({ ...r, exam_type: exKey });
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push({ ...r, exam_type: exKey });
+    }
+    return merged;
+  }
+
   async getResults(tenantSlug: string, paperId?: string, studentId?: string) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
     let sql = `SELECT r.*, s.name as student_name, s.registration_no, s.rollno, s.photo_url, s.batch_cd, s.course_cd,
-                      p.name as paper_name, p.code as paper_code, p.max_marks, p.passing_marks, p.type as paper_type, p.sections,
+                      p.name as paper_name, p.code as paper_code, p.max_marks, p.passing_marks, p.type as paper_type, p.exam_mode, p.sections,
                       p.subject_id,
                       COALESCE(sub.name, p.name) as subject_name,
                       COALESCE(sub.sem_cd, sub.semester, '3') as sem_cd,
@@ -1150,6 +1606,7 @@ export class ExaminationService {
               COALESCE(p.max_marks, 100) as max_marks, 
               COALESCE(p.passing_marks, 40) as passing_marks, 
               COALESCE(p.type, 'THEORY') as paper_type, 
+              p.exam_mode,
               p.sections, 
               COALESCE(sub.name, p.name, 'Academic Subject') as subject_name,
               COALESCE(sub.sem_cd, sub.semester, '3') as sem_cd,
@@ -2034,6 +2491,7 @@ export class ExaminationService {
     userContext?: { userId?: string; empId?: string; courseCd?: string; user?: any },
   ) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     try {
       const scope = await this.resolveHodScope(slug, {
         departmentId,
@@ -2276,6 +2734,7 @@ export class ExaminationService {
     userContext?: { userId?: string; empId?: string; courseCd?: string; user?: any },
   ) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
+    await this.ensurePaperModeColumn(slug);
     try {
       const scope = await this.resolveHodScope(slug, {
         departmentId,
@@ -3289,61 +3748,235 @@ export class ExaminationService {
   // EXCEL MARK EVALUATION (UT / MID / PREU / EXTU) — PREVIEW, TEMPLATE & UPLOAD
   // ═══════════════════════════════════════════════════════════════════════════
 
+  private normalizeExamTypeKey(rawLabel: any): string {
+    const clean = String(rawLabel || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toUpperCase();
+    if (!clean) return '';
+    const aliases: Record<string, string> = {
+      'UNIT TEST': 'UT',
+      '1. UT': 'UT',
+      'MID TERM': 'MID',
+      'MID-TERM': 'MID',
+      '2. MID': 'MID',
+      '1ST SESSIONAL': '1ST SESSIONAL',
+      '1ST SESS': '1ST SESSIONAL',
+      '1ST SESS.': '1ST SESSIONAL',
+      '1 SESS': '1ST SESSIONAL',
+      'FIRST SESSIONAL': '1ST SESSIONAL',
+      'SESSIONAL 1': '1ST SESSIONAL',
+      'SESSIONAL-1': '1ST SESSIONAL',
+      '1 SESSIONAL': '1ST SESSIONAL',
+      '2ND SESSIONAL': '2ND SESSIONAL',
+      '2ND SESS': '2ND SESSIONAL',
+      '2ND SESS.': '2ND SESSIONAL',
+      '2 SESS': '2ND SESSIONAL',
+      'SECOND SESSIONAL': '2ND SESSIONAL',
+      'SESSIONAL 2': '2ND SESSIONAL',
+      'SESSIONAL-2': '2ND SESSIONAL',
+      '2 SESSIONAL': '2ND SESSIONAL',
+      'PRE-UNIVERSITY': 'PREU',
+      'PRE UNIVERSITY': 'PREU',
+      '3. PREU': 'PREU',
+      'EXTERNAL UNIV': 'EXTU',
+      'EXTERNAL UNIV.': 'EXTU',
+      'EXTERNAL UNIVERSITY': 'EXTU',
+      '4. EXTU': 'EXTU',
+      INT: 'INT',
+      'INT MARKS': 'INT',
+      'INT M': 'INT',
+      INTERNAL: 'INT',
+      'INTERNAL MARKS': 'INT',
+      EXT: 'EXT',
+      'EXT MARKS': 'EXT',
+      'EXT M': 'EXT',
+      EXTERNAL: 'EXT',
+      'EXTERNAL MARKS': 'EXT',
+    };
+    return (aliases[clean] || clean).slice(0, 20);
+  }
+
+  private classifySubjectCategory(
+    subj: any,
+    practicalOverrideSet?: Set<string>,
+    theoryOverrideSet?: Set<string>,
+  ): 'THEORY' | 'PRACTICAL' {
+    const idStr = String(subj?.id || '');
+    if (practicalOverrideSet?.has(idStr)) return 'PRACTICAL';
+    if (theoryOverrideSet?.has(idStr)) return 'THEORY';
+    const rawType = String(subj?.type || '').trim().toUpperCase();
+    const rawName = String(subj?.name || '');
+    if (/\b(lab|laboratory|practical|workshop)\b/i.test(rawName)) {
+      return 'PRACTICAL';
+    }
+    if (rawType === 'THEORY') return 'THEORY';
+    if (rawType === 'PRACTICAL' || rawType === 'LAB' || rawType === 'VALUE ADDITION') {
+      return 'PRACTICAL';
+    }
+    if (rawType && rawType !== 'THEORY') {
+      return 'PRACTICAL';
+    }
+    if (/\b(project|viva|seminar|training|yoga|nss|design thinking|itcs|soft skill|coding)\b/i.test(rawName)) {
+      return 'PRACTICAL';
+    }
+    return 'THEORY';
+  }
+
+  private parseExamSpecList(
+    rawSpec: any,
+    defaults: Array<{ key: string; label: string; total: number }>,
+    fallbackTotals: Record<string, number> = {},
+  ): Array<{ key: string; label: string; total: number }> {
+    if (!rawSpec) return defaults;
+    try {
+      const parsed = typeof rawSpec === 'string' ? JSON.parse(rawSpec) : rawSpec;
+      if (!Array.isArray(parsed)) return defaults;
+      const seen = new Set<string>();
+      const out: Array<{ key: string; label: string; total: number }> = [];
+      for (const item of parsed) {
+        const label = String(item?.label ?? item?.key ?? '').trim();
+        const key = this.normalizeExamTypeKey(label || item?.key);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const total = Number(item?.total);
+        out.push({
+          key,
+          label: label || key,
+          total: !isNaN(total) && total > 0 ? total : fallbackTotals[key] || 100,
+        });
+      }
+      return out;
+    } catch {
+      return defaults;
+    }
+  }
+
+  private sortExamTypesCanonical(types: Iterable<string>): string[] {
+    const canonical = ['UT', 'MID', '1ST SESSIONAL', '2ND SESSIONAL', 'PREU', 'EXTU', 'INT', 'EXT'];
+    const unique = Array.from(new Set(Array.from(types).map((t) => this.normalizeExamTypeKey(t)).filter(Boolean)));
+    return unique.sort((a, b) => {
+      const ia = canonical.indexOf(a);
+      const ib = canonical.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }
+
   private parseExamTypes(rawExams?: string | string[]): string[] {
-    const allowed = ['UT', 'MID', 'PREU', 'EXTU'];
     const list = Array.isArray(rawExams)
       ? rawExams
       : String(rawExams || 'UT')
         .split(',')
-        .map((s) => s.trim().toUpperCase())
+        .map((s) => this.normalizeExamTypeKey(s))
         .filter(Boolean);
-    const unique = Array.from(new Set(list.filter((e) => allowed.includes(e))));
+    const unique = Array.from(new Set(list));
     return unique.length > 0 ? unique : ['UT'];
   }
 
   private parseExamTotals(rawTotals?: any): Record<string, number> {
-    const defaults: Record<string, number> = { UT: 30, MID: 50, PREU: 100, EXTU: 100 };
+    const defaults: Record<string, number> = {
+      UT: 30,
+      MID: 50,
+      '1ST SESSIONAL': 50,
+      '2ND SESSIONAL': 50,
+      PREU: 100,
+      EXTU: 100,
+      INT: 50,
+      EXT: 50,
+    };
     if (!rawTotals) return defaults;
     try {
       const obj = typeof rawTotals === 'string' ? JSON.parse(rawTotals) : rawTotals;
-      for (const k of ['UT', 'MID', 'PREU', 'EXTU']) {
-        const v = Number(obj?.[k]);
-        if (!isNaN(v) && v > 0) defaults[k] = v;
+      if (obj && typeof obj === 'object') {
+        for (const [k, rawV] of Object.entries(obj)) {
+          const normKey = this.normalizeExamTypeKey(k);
+          const v = Number(rawV);
+          if (normKey && !isNaN(v) && v > 0) defaults[normKey] = v;
+        }
       }
     } catch { }
     return defaults;
   }
 
   private async ensureExamMarksTable(slug: string) {
-    await this.tenantSchemaService.queryInTenant(
-      slug,
-      `CREATE TABLE IF NOT EXISTS exam_marks_bulk (
-         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-         student_id UUID NOT NULL,
-         subject_id UUID NOT NULL,
-         subject_code VARCHAR(100),
-         exam_type VARCHAR(20) NOT NULL,
-         obt_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
-         total_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
-         course_cd VARCHAR(50),
-         branch_cd VARCHAR(50),
-         batch_cd VARCHAR(50),
-         sem_cd VARCHAR(20),
-         sec_cd VARCHAR(20),
-         marked_by UUID,
-         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-         CONSTRAINT uq_exam_marks_bulk UNIQUE (student_id, subject_id, exam_type, sem_cd)
-       )`,
-    ).catch(() => { });
+    const resolved = this.tenantSchemaService.resolveTenantSlug(slug);
+    if (!resolved) return;
+    const schema = `tenant_${resolved}`;
+    if (ExaminationService.ensuredExamMarksSchemas.has(schema)) return;
+    if (ExaminationService.inFlightExamMarksEnsure.has(schema)) {
+      return await ExaminationService.inFlightExamMarksEnsure.get(schema);
+    }
+
+    const promise = (async () => {
+      const ds = this.tenantSchemaService.getDataSource();
+      try {
+        const exists = await ds
+          .query(
+            `SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'exam_marks_bulk' LIMIT 1`,
+            [schema],
+          )
+          .catch(() => []);
+        if (exists.length === 0) {
+          await ds.query(
+            `CREATE TABLE IF NOT EXISTS "${schema}".exam_marks_bulk (
+               id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+               student_id UUID NOT NULL,
+               subject_id UUID NOT NULL,
+               subject_code VARCHAR(100),
+               exam_type VARCHAR(20) NOT NULL,
+               obt_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
+               total_marks NUMERIC(8,2) NOT NULL DEFAULT 0,
+               course_cd VARCHAR(50),
+               branch_cd VARCHAR(50),
+               batch_cd VARCHAR(50),
+               sem_cd VARCHAR(20),
+               sec_cd VARCHAR(20),
+               marked_by UUID,
+               created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               CONSTRAINT uq_exam_marks_bulk UNIQUE (student_id, subject_id, exam_type, sem_cd)
+             )`,
+          ).catch(() => { });
+        }
+        await Promise.all([
+          ds.query(`CREATE INDEX IF NOT EXISTS idx_exam_marks_bulk_student ON "${schema}".exam_marks_bulk (student_id)`).catch(() => { }),
+          ds.query(`CREATE INDEX IF NOT EXISTS idx_exam_marks_bulk_filter ON "${schema}".exam_marks_bulk (course_cd, branch_cd, batch_cd, sem_cd)`).catch(() => { }),
+          ds.query(`CREATE INDEX IF NOT EXISTS idx_exam_marks_bulk_subject_exam ON "${schema}".exam_marks_bulk (subject_id, exam_type)`).catch(() => { }),
+        ]);
+        ExaminationService.ensuredExamMarksSchemas.add(schema);
+      } finally {
+        ExaminationService.inFlightExamMarksEnsure.delete(schema);
+      }
+    })();
+
+    ExaminationService.inFlightExamMarksEnsure.set(schema, promise);
+    return await promise;
   }
 
   async getExcelMarksPreview(tenantSlug: string, query: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
     const schema = `tenant_${slug}`;
-    const examTypes = this.parseExamTypes(query.exams);
+    const examTotals = this.parseExamTotals(query.examTotals);
+    const legacyExamKeys = this.parseExamTypes(query.exams);
+    const legacyTheoryDefaults = legacyExamKeys.map((k) => ({ key: k, label: k, total: examTotals[k] || 100 }));
+    const theoryExams = query.theoryExams !== undefined
+      ? this.parseExamSpecList(query.theoryExams, legacyTheoryDefaults, examTotals)
+      : legacyTheoryDefaults;
+    const practicalDefaults = [
+      { key: 'INT', label: 'INT Marks', total: examTotals.INT || 50 },
+      { key: 'EXT', label: 'EXT Marks', total: examTotals.EXT || 50 },
+    ];
+    const practicalExams = query.practicalExams !== undefined
+      ? this.parseExamSpecList(query.practicalExams, practicalDefaults, examTotals)
+      : practicalDefaults;
 
-    await this.ensureExamMarksTable(slug);
+    await Promise.all([
+      this.ensureExamMarksTable(slug),
+      this.ensurePaperModeColumn(slug),
+    ]);
 
     const ds = this.tenantSchemaService.getDataSource();
     const tenantRows = await ds
@@ -3406,18 +4039,22 @@ export class ExaminationService {
       if (secRows[0]) sectionUuid = secRows[0].id;
     }
 
-    // 4. Fetch Subjects from Subject Master
+    // 4. Fetch Subjects from Subject Master (including type & batch_cd for Theory/Practical categorization)
     const allSubjects = await ds
       .query(
-        `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+        `SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
       )
       .catch(() =>
         ds
-          .query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+          .query(`SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
           .catch(() =>
             ds
-              .query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
-              .catch(() => []),
+              .query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+              .catch(() =>
+                ds
+                  .query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+                  .catch(() => []),
+              ),
           ),
       );
 
@@ -3425,7 +4062,7 @@ export class ExaminationService {
       .query(`SELECT subject_id, subject_code, course_cd, branch_cd, semester, batch_id FROM "${schema}".subject_offerings WHERE is_active = true`)
       .catch(() => []);
 
-    const matchedSubjects = allSubjects.filter((s: any) => {
+    const baseMatchedSubjects = allSubjects.filter((s: any) => {
       const sCrs = String(s.course_cd || '').trim().toLowerCase();
       const sBr = String(s.branch_cd || '').trim().toLowerCase();
       const sDept = String(s.department_id || '').trim().toLowerCase();
@@ -3454,6 +4091,77 @@ export class ExaminationService {
       }
       return true;
     });
+
+    // Narrow to exact batch subjects when subjects carry batch metadata for the chosen batch
+    let cohortSubjects = baseMatchedSubjects;
+    if (batchCd && batchCd !== 'ALL') {
+      const batchTargets = new Set([batchUuid, batchCd, batchYear, rawBatch].filter(Boolean).map((v) => String(v).trim().toLowerCase()));
+      const exactBatchMatched = baseMatchedSubjects.filter((s: any) => {
+        const sbCd = String(s.batch_cd || '').trim().toLowerCase();
+        const sbId = String(s.batch_id || '').trim().toLowerCase();
+        return (sbCd && batchTargets.has(sbCd)) || (sbId && batchTargets.has(sbId));
+      });
+      if (exactBatchMatched.length > 0) {
+        const batchless = baseMatchedSubjects.filter((s: any) => !s.batch_cd && !s.batch_id);
+        cohortSubjects = [...exactBatchMatched, ...batchless];
+      }
+    }
+
+    const parseIdCsv = (raw: any): string[] =>
+      String(raw || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+
+    const theorySelIds = parseIdCsv(query.theorySubjectIds);
+    const practicalSelIds = parseIdCsv(query.practicalSubjectIds);
+    const combinedSelIds = parseIdCsv(query.subjectIds);
+    const theoryOverrideSet = new Set(theorySelIds);
+    const practicalOverrideSet = new Set(practicalSelIds);
+
+    const availableSubjects = cohortSubjects.map((s: any) => ({
+      id: String(s.id),
+      code: String(s.code || s.id),
+      sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+      name: String(s.name || s.code),
+      type: String(s.type || '').trim() || 'OTHER',
+      batch_cd: s.batch_cd ? String(s.batch_cd) : undefined,
+      category: this.classifySubjectCategory(s, practicalOverrideSet, theoryOverrideSet),
+    }));
+
+    const hasExplicitSelection =
+      String(query.hasSubjectSelection || '').toLowerCase() === 'true' ||
+      theorySelIds.length > 0 ||
+      practicalSelIds.length > 0 ||
+      combinedSelIds.length > 0;
+
+    let selectedSubjects: any[];
+    if (hasExplicitSelection) {
+      const byId = new Map<string, any>(availableSubjects.map((s: any) => [String(s.id), s]));
+      const orderedIds =
+        theorySelIds.length > 0 || practicalSelIds.length > 0
+          ? [...theorySelIds, ...practicalSelIds.filter((id) => !theorySelIds.includes(id))]
+          : combinedSelIds;
+      selectedSubjects = orderedIds.map((id) => byId.get(String(id))).filter(Boolean);
+    } else {
+      selectedSubjects = availableSubjects;
+    }
+
+    // Attach category-specific columns to each active subject
+    const matchedSubjects = selectedSubjects
+      .map((s: any) => {
+        const cat = this.classifySubjectCategory(s, practicalOverrideSet, theoryOverrideSet);
+        const subjExams = cat === 'PRACTICAL' ? practicalExams : theoryExams;
+        return { ...s, category: cat, exams: subjExams };
+      })
+      .filter((s: any) => s.exams.length > 0);
+
+    const allActiveExamKeys = Array.from(
+      new Set([
+        ...theoryExams.map((e) => e.key),
+        ...practicalExams.map((e) => e.key),
+      ]),
+    );
 
     // 5. Fetch Students (joining student_admissions just like Student Directory)
     const allStudents = await ds
@@ -3530,7 +4238,7 @@ export class ExaminationService {
 
     // 6. Fetch saved marks for preview
     const markMap = new Map<string, { obt: number; total: number }>();
-    if (matchedSubjects.length > 0 && matchedStudents.length > 0) {
+    if (matchedSubjects.length > 0 && matchedStudents.length > 0 && allActiveExamKeys.length > 0) {
       const subjIds = matchedSubjects.map((s: any) => String(s.id));
       const studIds = matchedStudents.map((st: any) => String(st.id));
       const markRows = await ds
@@ -3541,12 +4249,13 @@ export class ExaminationService {
              AND student_id::text = ANY($2::text[])
              AND exam_type = ANY($3::text[])
              AND COALESCE(sem_cd, '') = COALESCE($4, '')`,
-          [subjIds, studIds, examTypes, semCd],
+          [subjIds, studIds, allActiveExamKeys, semCd],
         )
         .catch(() => []);
 
       for (const m of markRows) {
-        markMap.set(`${m.student_id}::${m.subject_id}::${String(m.exam_type).toUpperCase()}`, {
+        const exKey = this.normalizeExamTypeKey(m.exam_type);
+        markMap.set(`${m.student_id}::${m.subject_id}::${exKey}`, {
           obt: Number(m.obt_marks || 0),
           total: Number(m.total_marks || 0),
         });
@@ -3560,10 +4269,10 @@ export class ExaminationService {
 
       for (const subj of matchedSubjects) {
         marks[String(subj.id)] = {};
-        for (const ex of examTypes) {
-          const rec = markMap.get(`${st.id}::${subj.id}::${ex}`);
+        for (const ex of subj.exams as Array<{ key: string; label: string; total: number }>) {
+          const rec = markMap.get(`${st.id}::${subj.id}::${ex.key}`);
           if (rec) {
-            marks[String(subj.id)][ex] = rec;
+            marks[String(subj.id)][ex.key] = rec;
             totalObt += rec.obt;
             totalMax += rec.total;
           }
@@ -3605,12 +4314,19 @@ export class ExaminationService {
         sem_cd: semCd,
         sec_cd: secCd,
       },
-      examTypes,
+      examTypes: allActiveExamKeys,
+      theoryExams,
+      practicalExams,
+      availableSubjects,
       subjects: matchedSubjects.map((s: any) => ({
         id: s.id,
         code: s.code || s.id,
-        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+        sub_addinfo: s.sub_addinfo || undefined,
         name: s.name || s.code,
+        type: s.type,
+        batch_cd: s.batch_cd,
+        category: s.category,
+        exams: s.exams,
       })),
       students: formattedStudents,
     };
@@ -3633,8 +4349,12 @@ export class ExaminationService {
     const examColors: Record<string, string> = {
       UT: 'FF4F46E5',
       MID: 'FF0D9488',
+      '1ST SESSIONAL': 'FF0D9488',
+      '2ND SESSIONAL': 'FF0284C7',
       PREU: 'FFD97706',
       EXTU: 'FFE11D48',
+      INT: 'FF0891B2',
+      EXT: 'FF059669',
     };
     const headerBorder: Partial<ExcelJS.Borders> = {
       top: { style: 'thin', color: { argb: 'FFFFFFFF' } },
@@ -3670,17 +4390,27 @@ export class ExaminationService {
       r3.getCell(colNum).border = headerBorder;
     });
 
-    const colsPerSubject = examTypes.length * 2;
+    // Build variable-width Subject column spans dynamically (Theory exams vs Practical INT Marks / EXT Marks)
+    const subjectColumnSpans: Array<{ subj: any; startCol: number; exams: Array<{ key: string; label: string; total: number }> }> = [];
+    let colCursor = baseHeaders.length + 1;
+    subjects.forEach((subj: any) => {
+      const subjExams: Array<{ key: string; label: string; total: number }> =
+        Array.isArray(subj.exams) && subj.exams.length > 0
+          ? subj.exams
+          : examTypes.map((k: string) => ({ key: k, label: k, total: examTotals[k] || 100 }));
+      subjectColumnSpans.push({ subj, startCol: colCursor, exams: subjExams });
+      colCursor += subjExams.length * 2;
+    });
 
-    // Dynamic Subject + ExamType (UT/MID/PREU/EXTU) + (OBT M | Total M) headers
-    subjects.forEach((subj: any, sIdx: number) => {
-      const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
-      const subjEndCol = subjStartCol + colsPerSubject - 1;
-      const colorArgb = subjectColors[sIdx % subjectColors.length];
+    subjectColumnSpans.forEach(({ subj, startCol, exams: subjExams }, sIdx) => {
+      const colsForSubj = subjExams.length * 2;
+      const subjEndCol = startCol + colsForSubj - 1;
+      const isPractical = subj.category === 'PRACTICAL';
+      const colorArgb = isPractical ? 'FF0F766E' : subjectColors[sIdx % subjectColors.length];
       const subjCode = String(subj.code || '').trim();
       const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subjCode);
 
-      const topCell = r1.getCell(subjStartCol);
+      const topCell = r1.getCell(startCol);
       topCell.value = topLabel
         ? {
           richText: [
@@ -3690,38 +4420,41 @@ export class ExaminationService {
         }
         : subjCode;
 
-      if (subjEndCol > subjStartCol) {
-        ws.mergeCells(1, subjStartCol, 1, subjEndCol);
+      if (subjEndCol > startCol) {
+        ws.mergeCells(1, startCol, 1, subjEndCol);
       }
       topCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: colorArgb } };
       topCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
       topCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-      for (let c = subjStartCol; c <= subjEndCol; c++) {
+      for (let c = startCol; c <= subjEndCol; c++) {
         r1.getCell(c).border = headerBorder;
       }
 
-      examTypes.forEach((ex, eIdx) => {
-        const exStartCol = subjStartCol + eIdx * 2;
+      const obtLabel = isPractical ? 'Obt Marks' : 'OBT M';
+      const totLabel = isPractical ? 'Total Marks' : 'Total M';
+
+      subjExams.forEach((ex, eIdx) => {
+        const exStartCol = startCol + eIdx * 2;
         const exEndCol = exStartCol + 1;
         const exCell = r2.getCell(exStartCol);
-        exCell.value = ex;
+        exCell.value = ex.label;
         ws.mergeCells(2, exStartCol, 2, exEndCol);
-        exCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: examColors[ex] || 'FF4F46E5' } };
+        exCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: examColors[ex.key] || (isPractical ? 'FF0891B2' : 'FF4F46E5') } };
         exCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
         exCell.alignment = { horizontal: 'center', vertical: 'middle' };
         exCell.border = headerBorder;
         r2.getCell(exEndCol).border = headerBorder;
 
         const obtCell = r3.getCell(exStartCol);
-        obtCell.value = 'OBT M';
-        obtCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF231C5C' } };
+        obtCell.value = obtLabel;
+        obtCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isPractical ? 'FF134E4A' : 'FF231C5C' } };
         obtCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
         obtCell.alignment = { horizontal: 'center', vertical: 'middle' };
         obtCell.border = headerBorder;
 
         const totCell = r3.getCell(exEndCol);
-        totCell.value = 'Total M';
-        totCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF231C5C' } };
+        totCell.value = totLabel;
+        totCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isPractical ? 'FF134E4A' : 'FF231C5C' } };
         totCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
         totCell.alignment = { horizontal: 'center', vertical: 'middle' };
         totCell.border = headerBorder;
@@ -3754,11 +4487,10 @@ export class ExaminationService {
         c.border = cellBorder;
       });
 
-      subjects.forEach((subj: any, sIdx: number) => {
-        const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
-        examTypes.forEach((ex, eIdx) => {
-          const exStartCol = subjStartCol + eIdx * 2;
-          const saved = st.marks?.[String(subj.id)]?.[ex];
+      subjectColumnSpans.forEach(({ subj, startCol, exams: subjExams }) => {
+        subjExams.forEach((ex, eIdx) => {
+          const exStartCol = startCol + eIdx * 2;
+          const saved = st.marks?.[String(subj.id)]?.[ex.key];
 
           const obtC = row.getCell(exStartCol);
           obtC.value = saved && saved.total > 0 ? saved.obt : '';
@@ -3768,7 +4500,7 @@ export class ExaminationService {
           obtC.border = cellBorder;
 
           const totC = row.getCell(exStartCol + 1);
-          totC.value = saved && saved.total > 0 ? saved.total : examTotals[ex];
+          totC.value = saved && saved.total > 0 ? saved.total : (ex.total || examTotals[ex.key] || 100);
           totC.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isEven ? 'FFF1F5F9' : 'FFF8FAFC' } };
           totC.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF475569' } };
           totC.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -3781,20 +4513,21 @@ export class ExaminationService {
     baseWidths.forEach((w, idx) => {
       ws.getColumn(idx + 1).width = w;
     });
-    subjects.forEach((subj: any, sIdx: number) => {
+    subjectColumnSpans.forEach(({ subj, startCol, exams: subjExams }) => {
+      const colsForSubj = subjExams.length * 2;
       const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
       const labelLen = Math.max(topLabel.length, String(subj.code || '').length + 2);
-      const colW = Math.max(10, Math.min(18, Math.ceil(labelLen / Math.max(1, colsPerSubject)) + 2));
-      const subjStartCol = baseHeaders.length + 1 + sIdx * colsPerSubject;
-      for (let c = subjStartCol; c < subjStartCol + colsPerSubject; c++) {
+      const minW = subj.category === 'PRACTICAL' ? 12 : 10;
+      const colW = Math.max(minW, Math.min(18, Math.ceil(labelLen / Math.max(1, colsForSubj)) + 2));
+      for (let c = startCol; c < startCol + colsForSubj; c++) {
         ws.getColumn(c).width = colW;
       }
     });
 
     const outBuf = await wb.xlsx.writeBuffer();
     const buffer = Buffer.from(outBuf as ArrayBuffer);
-    const exTag = examTypes.join('_');
-    const filename = `FORMAT_MARKS_${codes.course_cd || 'ALL'}_SEM${codes.sem_cd}_${exTag}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const exTag = examTypes.join('_') || 'TEMPLATE';
+    const filename = `FORMAT_MARKS_${codes.course_cd || 'ALL'}_SEM${codes.sem_cd}_${exTag}.xlsx`.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 120);
     return { buffer, filename };
   }
 
@@ -3805,7 +4538,10 @@ export class ExaminationService {
       throw new BadRequestException('No Excel file data provided.');
     }
 
-    await this.ensureExamMarksTable(slug);
+    await Promise.all([
+      this.ensureExamMarksTable(slug),
+      this.ensurePaperModeColumn(slug),
+    ]);
 
     const base64Data = String(body.fileBase64).replace(/^data:.*?;base64,/, '');
     const buffer = Buffer.from(base64Data, 'base64');
@@ -3908,25 +4644,37 @@ export class ExaminationService {
       deptName,
     });
 
-    // Parse column pairs starting at subjectStartCol (carry forward merged subject code from row1)
-    let activeSubjHeader = '';
-    const markCols: Array<{ subj: any; examType: string; obtCol: number; totCol: number }> = [];
-    const allowedExams = new Set(['UT', 'MID', 'PREU', 'EXTU']);
+    // Parse dynamic column pairs starting at subjectStartCol (handles variable columns per Theory/Practical subject & custom renamed exam titles)
+    let activeSubj: any = null;
+    const markCols: Array<{ subj: any; examType: string; rawLabel: string; obtCol: number; totCol: number }> = [];
+    const maxCols = Math.max(row1.length, row2.length, row3.length);
 
-    for (let c = cols.subjectStartCol; c < Math.max(row1.length, row2.length, row3.length); c += 2) {
+    for (let c = cols.subjectStartCol; c < maxCols; ) {
       const r1Val = String(row1[c] || '').trim();
-      if (r1Val) activeSubjHeader = r1Val;
-      const examVal = String(row2[c] || '').trim().toUpperCase();
-      if (!activeSubjHeader || !allowedExams.has(examVal)) continue;
+      if (r1Val) {
+        activeSubj = resolveSubjectFromExcelHeader(r1Val, subjectByCode);
+      }
+      const rawExamLabel = String(row2[c] || '').trim();
+      const examType = this.normalizeExamTypeKey(rawExamLabel);
+      const r3Left = String(row3[c] || '').trim().toLowerCase();
+      const r3Right = String(row3[c + 1] || '').trim().toLowerCase();
+      const looksLikeMarksPair =
+        (!r3Left && !r3Right) ||
+        ((r3Left.includes('obt') || r3Left === 'm') && (r3Right.includes('tot') || r3Right.includes('max')));
 
-      const subj = resolveSubjectFromExcelHeader(activeSubjHeader, subjectByCode);
-      if (!subj) continue;
+      if (!looksLikeMarksPair) {
+        c += 1;
+        continue;
+      }
 
-      markCols.push({ subj, examType: examVal, obtCol: c, totCol: c + 1 });
+      if (activeSubj && examType) {
+        markCols.push({ subj: activeSubj, examType, rawLabel: rawExamLabel, obtCol: c, totCol: c + 1 });
+      }
+      c += 2;
     }
 
     if (markCols.length === 0) {
-      throw new BadRequestException('No valid Subject + Exam Type (UT/MID/PREU/EXTU) columns found. Please use the downloaded Excel template.');
+      throw new BadRequestException('No valid Subject + Exam/Practical (OBT/Obt Marks & Total/Total Marks) columns found. Please use the downloaded Excel template.');
     }
 
     const userId = user?.id || user?.sub || null;
@@ -3948,7 +4696,7 @@ export class ExaminationService {
         if (rawObt === '') continue;
 
         const obtVal = parseFloat(rawObt);
-        const totVal = rawTot !== '' ? parseFloat(rawTot) : fallbackTotals[mc.examType];
+        const totVal = rawTot !== '' ? parseFloat(rawTot) : (fallbackTotals[mc.examType] || fallbackTotals[this.normalizeExamTypeKey(mc.rawLabel)] || 100);
         if (isNaN(obtVal) || isNaN(totVal) || totVal <= 0) continue;
 
         const st = studentResolver.resolve(regStr, nameStr, rollStr);
@@ -4298,29 +5046,156 @@ export class ExaminationService {
   async getExcelMarksReport(tenantSlug: string, query: any = {}, user?: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
     const schema = `tenant_${slug}`;
-    await this.ensureExamMarksTable(slug);
-
     const ds = this.tenantSchemaService.getDataSource();
-    const [tenantRows, courses, departments, batches, subjects] = await Promise.all([
-      ds.query(`SELECT code, slug, name FROM public.tenants WHERE LOWER(slug) = $1 LIMIT 1`, [slug.toLowerCase()]).catch(() => []),
-      ds.query(`SELECT id, course_cd, code, name FROM "${schema}".courses WHERE COALESCE(is_active, true) = true ORDER BY name ASC`).catch(() => []),
-      ds.query(`SELECT id, code, branch_cd, course_cd, name, hod_user_id FROM "${schema}".departments WHERE COALESCE(is_active, true) = true ORDER BY name ASC`).catch(() => []),
-      ds.query(`SELECT id, code, batch_cd, year, course_cd FROM "${schema}".batches WHERE COALESCE(is_active, true) = true ORDER BY year DESC NULLS LAST`).catch(() =>
-        ds.query(`SELECT id, code, year, course_cd FROM "${schema}".batches`).catch(() => []),
-      ),
-      ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`).catch(() =>
-        ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`).catch(() => []),
-      ),
+
+    const schemaExists = await ds
+      .query(`SELECT 1 FROM information_schema.schemata WHERE schema_name = $1 LIMIT 1`, [schema])
+      .catch(() => []);
+    if (schemaExists.length === 0) {
+      const reqCode = String(query?.collegeCode || query?.colgCd || slug);
+      return {
+        success: true,
+        college: { id: reqCode, code: reqCode, colg_cd: reqCode, slug, name: slug.toUpperCase() },
+        scope: {
+          mode: 'COLLEGE',
+          role: String(user?.role || 'ADMIN').toUpperCase(),
+          label: 'College Marks Scope',
+        },
+        studentView: false,
+        clientFilterReady: true,
+        examTypes: ['UT', 'MID'],
+        subjects: [],
+        students: [],
+        subjectAnalytics: [],
+        filterOptions: {
+          colleges: [],
+          courses: [],
+          branches: [],
+          batches: [],
+          batchOptions: [],
+          semesters: [],
+          sections: [],
+          subjects: [],
+          filterCombos: [],
+        },
+        kpis: { totalStudents: 0, totalEntries: 0, subjectsEvaluated: 0, avgPct: null, passRate: '0%', highestPct: null },
+      };
+    }
+
+    await Promise.all([
+      this.ensureExamMarksTable(slug),
+      this.ensurePaperModeColumn(slug),
     ]);
 
+    const [tenantRows, collegeRows, courses, departments, batches, phases, sections, subjects] = await Promise.all([
+      ds.query(`SELECT code, slug, name FROM public.tenants WHERE LOWER(slug) = $1 LIMIT 1`, [slug.toLowerCase()]).catch(() => []),
+      ds
+        .query(
+          `SELECT id, code, colg_cd, name, slug FROM "${schema}".colleges
+           WHERE COALESCE(is_active, true) = true
+           ORDER BY (CASE WHEN COALESCE(code, colg_cd) ~ '^[0-9]{1,9}$' THEN COALESCE(code, colg_cd)::int ELSE NULL END) ASC NULLS LAST, name ASC`,
+        )
+        .catch(() => []),
+      ds
+        .query(`SELECT id, course_cd, code, name, duration_years, academic_system FROM "${schema}".courses WHERE COALESCE(is_active, true) = true ORDER BY name ASC`)
+        .catch(() =>
+          ds.query(`SELECT id, course_cd, code, name FROM "${schema}".courses WHERE COALESCE(is_active, true) = true ORDER BY name ASC`).catch(() => []),
+        ),
+      ds
+        .query(`SELECT id, code, branch_cd, course_cd, name, type, hod_user_id FROM "${schema}".departments WHERE COALESCE(is_active, true) = true ORDER BY name ASC`)
+        .catch(() =>
+          ds.query(`SELECT id, code, branch_cd, course_cd, name, hod_user_id FROM "${schema}".departments WHERE COALESCE(is_active, true) = true ORDER BY name ASC`).catch(() => []),
+        ),
+      ds
+        .query(`SELECT id, code, batch_cd, year, name, course_cd, department_id FROM "${schema}".batches WHERE COALESCE(is_active, true) = true ORDER BY year DESC NULLS LAST`)
+        .catch(() =>
+          ds
+            .query(`SELECT id, code, batch_cd, year, name, course_cd FROM "${schema}".batches WHERE COALESCE(is_active, true) = true ORDER BY year DESC NULLS LAST`)
+            .catch(() =>
+              ds
+                .query(`SELECT id, code, batch_cd, year, course_cd FROM "${schema}".batches WHERE COALESCE(is_active, true) = true ORDER BY year DESC NULLS LAST`)
+                .catch(() => ds.query(`SELECT id, code, year, course_cd FROM "${schema}".batches`).catch(() => [])),
+            ),
+        ),
+      ds
+        .query(
+          `SELECT id, name, phase_order, course_cd, branch_cd, branch_id, academic_system
+           FROM "${schema}".professional_phases
+           WHERE COALESCE(is_active, true) = true
+           ORDER BY phase_order ASC`,
+        )
+        .catch(() => []),
+      ds
+        .query(
+          `SELECT id, code, name, course_id, department_id, batch_id, semester
+           FROM "${schema}".sections
+           WHERE COALESCE(is_active, true) = true
+           ORDER BY (CASE WHEN code ~ '^[0-9]+$' THEN code::int ELSE 999 END) ASC, code ASC, name ASC`,
+        )
+        .catch(() =>
+          ds.query(`SELECT id, code, name, batch_id, semester FROM "${schema}".sections WHERE COALESCE(is_active, true) = true ORDER BY code ASC, name ASC`).catch(() => []),
+        ),
+      ds
+        .query(`SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, batch_id, batch_cd, semester, sem_cd FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`)
+        .catch(() =>
+          ds
+            .query(`SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, batch_id, semester FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`)
+            .catch(() =>
+              ds
+                .query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`)
+                .catch(() =>
+                  ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE COALESCE(is_active, true) = true ORDER BY code ASC`).catch(() => []),
+                ),
+            ),
+        ),
+    ]);
+
+    const isSrmsSlug = slug.toLowerCase().includes('srms');
+    const filteredCollegeRows = (collegeRows || []).filter((r: any) => {
+      const nameLower = String(r.name || '').toLowerCase();
+      const slugLower = String(r.slug || '').toLowerCase();
+      const cd = String(r.code || r.colg_cd || '').trim();
+      if (isSrmsSlug) {
+        return slugLower.includes('srms') || nameLower.includes('srms') || nameLower.includes('shri ram murti') || ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14'].includes(cd);
+      }
+      return !slugLower.includes('srms') && !nameLower.includes('srms') && !nameLower.includes('shri ram murti');
+    });
+
+    const baseCollegeCode = String(tenantRows[0]?.code || slug);
+    const baseCollegeName = String(tenantRows[0]?.name || slug.toUpperCase());
+    const collegeOpts = (filteredCollegeRows.length > 0
+      ? filteredCollegeRows
+      : [{ id: baseCollegeCode, code: baseCollegeCode, colg_cd: baseCollegeCode, name: baseCollegeName, slug }]
+    ).map((c: any) => {
+      const code = String(c.colg_cd || c.code || c.slug || c.id).trim();
+      const cSlug = String(c.slug || slug).trim();
+      return {
+        id: String(c.id || code),
+        code,
+        colg_cd: code,
+        slug: cSlug,
+        name: String(c.name || cSlug.toUpperCase()),
+      };
+    });
+
+    const reqColCode = String(query?.collegeCode || query?.colgCd || '').trim().toLowerCase();
+    const matchedCollege =
+      (reqColCode
+        ? collegeOpts.find((c: any) => c.code.toLowerCase() === reqColCode || c.slug.toLowerCase() === reqColCode || c.id.toLowerCase() === reqColCode)
+        : null) ||
+      collegeOpts.find((c: any) => c.slug.toLowerCase() === slug.toLowerCase()) ||
+      collegeOpts[0];
+
     const collegeInfo = {
-      code: String(tenantRows[0]?.code || slug),
+      id: matchedCollege?.id || baseCollegeCode,
+      code: matchedCollege?.code || baseCollegeCode,
+      colg_cd: matchedCollege?.colg_cd || baseCollegeCode,
       slug,
-      name: String(tenantRows[0]?.name || slug.toUpperCase()),
+      name: matchedCollege?.name || baseCollegeName,
     };
 
     const scope = await this.buildMarksRoleScope(slug, schema, user, departments, subjects);
-    const allAllowedExams = ['UT', 'MID', 'PREU', 'EXTU'];
+    const allAllowedExams = ['UT', 'MID', '1ST SESSIONAL', '2ND SESSIONAL', 'PREU', 'EXTU', 'INT', 'EXT'];
     const requestedExams = query?.exams
       ? this.parseExamTypes(query.exams)
       : allAllowedExams;
@@ -4367,12 +5242,12 @@ export class ExaminationService {
           students: [],
           studentSubjects: [],
           subjectAnalytics: [],
-          filterOptions: { courses: [], branches: [], batches: [], semesters: [], sections: [], subjects: [] },
+          filterOptions: { colleges: collegeOpts, courses: [], branches: [], batches: [], batchOptions: [], semesters: [], semesterOptions: [], sections: [], sectionOptions: [], subjects: [], filterCombos: [] },
           kpis: { totalStudents: 0, totalEntries: 0, subjectsEvaluated: 0, avgPct: null, passRate: '0%', highestPct: null },
         };
       }
 
-      const rawStudentMarks = await ds
+      const bulkStudentMarks = await ds
         .query(
           `SELECT m.id, m.student_id::text AS student_id, m.subject_id::text AS subject_id,
                   COALESCE(NULLIF(sub.code, ''), m.subject_code, m.subject_id::text) AS subject_code,
@@ -4388,11 +5263,15 @@ export class ExaminationService {
           [String(st.id)],
         )
         .catch(() => []);
+      const syncedStudentPaperMarks = await this.fetchSyncedPaperResultsForMarksReport(slug, String(st.id));
+      const rawStudentMarks = this.mergeSyncedPaperRows(bulkStudentMarks, syncedStudentPaperMarks);
 
       const semFilter = String(query?.semester || '').replace(/\D/g, '').trim();
       const searchFilter = String(query?.search || '').trim().toLowerCase();
       const availableSems = Array.from(new Set(rawStudentMarks.map((r: any) => String(r.sem_cd || '1').replace(/\D/g, '') || '1'))).sort((a, b) => Number(a) - Number(b));
-      const availableExams = allAllowedExams.filter((ex) => rawStudentMarks.some((r: any) => String(r.exam_type).toUpperCase() === ex));
+      const availableExams = this.sortExamTypesCanonical(
+        rawStudentMarks.map((r: any) => String(r.exam_type || '').toUpperCase()),
+      );
 
       const filteredRows = rawStudentMarks.filter((r: any) => {
         const sNum = String(r.sem_cd || '1').replace(/\D/g, '') || '1';
@@ -4506,17 +5385,22 @@ export class ExaminationService {
         ],
         subjectAnalytics: [],
         filterOptions: {
+          colleges: collegeOpts,
           courses: [],
           branches: [],
           batches: [],
+          batchOptions: [],
           semesters: availableSems.map((s) => ({ code: s, name: `Semester ${s}` })),
+          semesterOptions: availableSems.map((s) => ({ code: s, name: `Semester ${s}`, course_cd: '', branch_cd: '', branch_id: '' })),
           sections: [],
+          sectionOptions: [],
           subjects: studentSubjects.map((s) => ({
             id: s.subject_id,
             code: s.subject_code,
             sub_addinfo: s.sub_addinfo,
             name: s.subject_name,
           })),
+          filterCombos: [],
         },
         kpis: {
           totalStudents: 1,
@@ -4547,71 +5431,404 @@ export class ExaminationService {
                 COALESCE(NULLIF(m.branch_cd, ''), sub.branch_cd, sa.branch_code, '') AS branch_cd,
                 COALESCE(NULLIF(m.batch_cd, ''), st.batch_cd, sa.batch_code, st.admission_year::text, '') AS batch_cd,
                 COALESCE(NULLIF(m.sem_cd, ''), sub.semester::text, '1') AS sem_cd,
-                COALESCE(NULLIF(m.sec_cd, ''), 'ALL') AS sec_cd,
+                COALESCE(NULLIF(NULLIF(m.sec_cd, ''), 'ALL'), sec.code, sec.name, 'ALL') AS sec_cd,
                 m.marked_by::text AS marked_by, m.updated_at,
                 st.rollno, st.registration_no, st.name AS student_name,
                 st.department_id::text AS st_department_id,
                 COALESCE(sa.branch_id::text, st.branch_id::text) AS st_branch_id,
                 sa.branch_code AS sa_branch_code,
                 sa.branch_name AS sa_branch_name,
-                COALESCE(sa.batch_id::text, st.batch_id::text) AS st_batch_id
+                COALESCE(sa.batch_id::text, st.batch_id::text) AS st_batch_id,
+                st.section_id::text AS st_section_id,
+                sec.code AS st_section_code,
+                sec.name AS st_section_name
          FROM "${schema}".exam_marks_bulk m
          JOIN "${schema}".students st ON st.id::text = m.student_id::text
          LEFT JOIN "${schema}".subjects sub ON sub.id::text = m.subject_id::text
-         LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
+         LEFT JOIN "${schema}".sections sec ON sec.id::text = st.section_id::text
+         LEFT JOIN (
+           SELECT DISTINCT ON (student_id::text)
+                  student_id::text AS student_id_txt,
+                  course_code, branch_id, branch_code, branch_name, batch_id, batch_code
+           FROM "${schema}".student_admissions
+           ORDER BY student_id::text
+         ) sa ON sa.student_id_txt = st.id::text
          WHERE COALESCE(st.is_active, true) = true`,
       )
-      .catch(() => []);
+      .catch(() =>
+        ds
+          .query(
+            `SELECT m.id, m.student_id::text AS student_id, m.subject_id::text AS subject_id,
+                    COALESCE(NULLIF(sub.code, ''), m.subject_code, m.subject_id::text) AS subject_code,
+                    COALESCE(NULLIF(sub.sub_addinfo, ''), '') AS subject_addinfo,
+                    COALESCE(sub.name, m.subject_code, 'Subject') AS subject_name,
+                    sub.department_id::text AS sub_department_id,
+                    sub.course_cd AS sub_course_cd,
+                    sub.branch_cd AS sub_branch_cd,
+                    sub.semester AS sub_semester,
+                    m.exam_type, m.obt_marks, m.total_marks,
+                    COALESCE(NULLIF(m.course_cd, ''), sub.course_cd, st.course_cd, '') AS course_cd,
+                    COALESCE(NULLIF(m.branch_cd, ''), sub.branch_cd, '') AS branch_cd,
+                    COALESCE(NULLIF(m.batch_cd, ''), st.batch_cd, st.admission_year::text, '') AS batch_cd,
+                    COALESCE(NULLIF(m.sem_cd, ''), sub.semester::text, '1') AS sem_cd,
+                    COALESCE(NULLIF(m.sec_cd, ''), 'ALL') AS sec_cd,
+                    m.marked_by::text AS marked_by, m.updated_at,
+                    st.rollno, st.registration_no, st.name AS student_name,
+                    st.department_id::text AS st_department_id,
+                    st.branch_id::text AS st_branch_id,
+                    '' AS sa_branch_code,
+                    '' AS sa_branch_name,
+                    st.batch_id::text AS st_batch_id,
+                    '' AS st_section_id,
+                    '' AS st_section_code,
+                    '' AS st_section_name
+             FROM "${schema}".exam_marks_bulk m
+             JOIN "${schema}".students st ON st.id::text = m.student_id::text
+             LEFT JOIN "${schema}".subjects sub ON sub.id::text = m.subject_id::text
+             WHERE COALESCE(st.is_active, true) = true`,
+          )
+          .catch(() => []),
+      );
 
-    // Strictly enforce server-side role scope BEFORE computing dropdowns or filtering
-    const scopedRows = rawMarkRows.filter((row: any) => this.rowMatchesScopedAccess(row, scope));
+    // Strictly enforce server-side role scope BEFORE computing data
+    const syncedPaperMarkRows = await this.fetchSyncedPaperResultsForMarksReport(slug);
+    const mergedRawMarkRows = this.mergeSyncedPaperRows(rawMarkRows, syncedPaperMarkRows);
+    const scopedRows = mergedRawMarkRows.filter((row: any) => this.rowMatchesScopedAccess(row, scope));
+    const isRestrictedScope = scope.mode === 'HOD_DEPARTMENT_COURSES' || scope.mode === 'FACULTY_DEPARTMENT';
 
-    // Build filter option lists strictly from allowed scope + present data
+    // Build Master lookup maps (disambiguated by course_cd so branch_cd='1' never collides across courses!)
+    const courseById = new Map<string, any>();
     const courseNameByCode = new Map<string, string>();
     for (const c of courses) {
       const code = String(c.course_cd || c.code || '').trim();
+      if (c.id) courseById.set(String(c.id).toLowerCase(), c);
       if (code) courseNameByCode.set(code.toLowerCase(), String(c.name || code));
     }
+
+    const deptById = new Map<string, any>();
+    const branchNameByCourseAndCode = new Map<string, string>();
     const branchNameByCode = new Map<string, string>();
     for (const d of departments) {
+      if (d.id) deptById.set(String(d.id).toLowerCase(), d);
       const bCode = String(d.branch_cd || d.code || '').trim();
-      if (bCode) branchNameByCode.set(bCode.toLowerCase(), String(d.name || bCode));
+      const dCrs = String(d.course_cd || '').trim().toLowerCase();
+      if (bCode) {
+        if (dCrs) branchNameByCourseAndCode.set(`${dCrs}::${bCode.toLowerCase()}`, String(d.name || bCode));
+        if (!branchNameByCode.has(bCode.toLowerCase())) branchNameByCode.set(bCode.toLowerCase(), String(d.name || bCode));
+      }
     }
 
-    const courseOptMap = new Map<string, { code: string; name: string }>();
-    const branchOptMap = new Map<string, { code: string; name: string; course_cd: string }>();
-    const batchOptSet = new Set<string>();
-    const semOptSet = new Set<string>();
-    const secOptSet = new Set<string>();
-    const subjOptMap = new Map<string, { id: string; code: string; sub_addinfo?: string; name: string; course_cd: string; branch_cd: string; sem_cd: string }>();
+    const batchById = new Map<string, any>();
+    const batchLookupByCourseAndVal = new Map<string, any>();
+    const batchLookupByVal = new Map<string, any>();
+    for (const b of batches) {
+      if (b.id) batchById.set(String(b.id).toLowerCase(), b);
+      const bCourse = String(b.course_cd || '').trim().toLowerCase();
+      const keys = [b.id, b.code, b.batch_cd, b.year].filter(Boolean).map((v: any) => String(v).trim().toLowerCase());
+      for (const k of keys) {
+        if (bCourse) batchLookupByCourseAndVal.set(`${bCourse}::${k}`, b);
+        if (!batchLookupByVal.has(k)) batchLookupByVal.set(k, b);
+      }
+    }
+    const resolveBatchMeta = (rowCourseCd: string, rawBatchVal: string, stBatchId?: string) => {
+      const crsLow = String(rowCourseCd || '').trim().toLowerCase();
+      const candidates = [rawBatchVal, stBatchId].filter(Boolean).map((v) => String(v).trim().toLowerCase());
+      let matchedB: any = null;
+      for (const k of candidates) {
+        if (crsLow && batchLookupByCourseAndVal.has(`${crsLow}::${k}`)) {
+          matchedB = batchLookupByCourseAndVal.get(`${crsLow}::${k}`);
+          break;
+        }
+      }
+      if (!matchedB) {
+        for (const k of candidates) {
+          if (batchLookupByVal.has(k)) {
+            matchedB = batchLookupByVal.get(k);
+            break;
+          }
+        }
+      }
+      const rawCode = String(rawBatchVal || '').trim();
+      const code = String(matchedB?.batch_cd || matchedB?.code || rawCode).trim();
+      const year = matchedB?.year ? String(matchedB.year) : '';
+      const friendlyName = matchedB?.name
+        ? (code && !String(matchedB.name).includes(`(${code})`) ? `${matchedB.name} (${code})` : String(matchedB.name))
+        : year
+          ? (code && code !== year ? `Batch ${year} (${code})` : `Batch ${year}`)
+          : `Batch ${code}`;
+      const aliases = Array.from(
+        new Set([rawCode, stBatchId, matchedB?.id, matchedB?.code, matchedB?.batch_cd, year].filter(Boolean).map((x) => String(x).trim())),
+      );
+      return { id: String(matchedB?.id || code), code, name: friendlyName, year, department_id: String(matchedB?.department_id || ''), aliases };
+    };
 
+    const courseOptMap = new Map<string, { id: string; code: string; name: string; duration_years?: number; academic_system?: string }>();
+    const branchOptMap = new Map<string, { id: string; code: string; name: string; course_cd: string; department_id?: string }>();
+    const batchOptSet = new Set<string>();
+    const batchOptionMap = new Map<string, { id: string; code: string; name: string; year: string; course_cd: string; branch_cd: string; department_id: string; aliases: string[] }>();
+    const semOptSet = new Set<string>();
+    const semesterOptionMap = new Map<string, { code: string; name: string; course_cd: string; branch_cd: string; branch_id: string }>();
+    const secOptSet = new Set<string>();
+    const sectionOptionMap = new Map<string, { id: string; code: string; name: string; course_id: string; course_cd: string; department_id: string; branch_cd: string; batch_id: string; batch_cd: string; semester: string }>();
+    const subjOptMap = new Map<string, { id: string; code: string; sub_addinfo?: string; name: string; course_cd: string; branch_cd: string; department_id: string; batch_id: string; batch_cd: string; sem_cd: string }>();
+    const comboMap = new Map<string, { colg_cd: string; course_cd: string; branch_cd: string; batch_cd: string; sem_cd: string; subject_id: string }>();
+
+    // 1. Seed filterOptions directly from College MASTERS (courses, branches, batches, semesters, sections, subjects)
+    for (const c of courses) {
+      const code = String(c.course_cd || c.code || '').trim();
+      if (!code) continue;
+      if (isRestrictedScope && scope.allowedCourseCds?.size > 0 && !scope.allowedCourseCds.has(code.toLowerCase())) continue;
+      const cKey = code.toLowerCase();
+      if (!courseOptMap.has(cKey)) {
+        courseOptMap.set(cKey, {
+          id: String(c.id || code),
+          code,
+          name: String(c.name || code),
+          duration_years: c.duration_years ? Number(c.duration_years) : undefined,
+          academic_system: c.academic_system || undefined,
+        });
+      }
+    }
+
+    for (const d of departments) {
+      const dType = String(d.type || '').trim().toUpperCase();
+      const bCode = String(d.branch_cd || d.code || '').trim();
+      const dCrs = String(d.course_cd || '').trim();
+      if (!bCode) continue;
+      if (dType && dType !== 'ACADEMIC' && !dCrs && !d.branch_cd) continue;
+      if (isRestrictedScope) {
+        const dIdLow = String(d.id || '').toLowerCase();
+        const bLow = bCode.toLowerCase();
+        const cLow = dCrs.toLowerCase();
+        const deptOk =
+          (dIdLow && scope.allowedDeptIds?.has(dIdLow)) ||
+          (cLow && bLow && scope.allowedCourseBranchPairs?.has(`${cLow}::${bLow}`)) ||
+          (bLow && scope.allowedBranchCodes?.has(bLow) && (!cLow || scope.allowedCourseCds?.has(cLow)));
+        if (!deptOk) continue;
+      }
+      const key = `${dCrs.toLowerCase()}::${bCode.toLowerCase()}::${String(d.name || bCode).trim().toLowerCase()}`;
+      if (!branchOptMap.has(key)) {
+        branchOptMap.set(key, {
+          id: String(d.id || `${dCrs}-${bCode}`),
+          code: bCode,
+          name: String(d.name || bCode),
+          course_cd: dCrs,
+          department_id: String(d.id || ''),
+        });
+      }
+    }
+
+    for (const b of batches) {
+      const bCrs = String(b.course_cd || '').trim();
+      const bMeta = resolveBatchMeta(bCrs, String(b.batch_cd || b.code || b.year || b.id || ''), String(b.id || ''));
+      if (!bMeta.code) continue;
+      if (isRestrictedScope && bCrs && scope.allowedCourseCds?.size > 0 && !scope.allowedCourseCds.has(bCrs.toLowerCase())) continue;
+      const linkedDept = b.department_id ? deptById.get(String(b.department_id).toLowerCase()) : null;
+      const bBranchCd = String(linkedDept?.branch_cd || linkedDept?.code || '').trim();
+      batchOptSet.add(bMeta.code);
+      const key = `${bCrs.toLowerCase()}::${bBranchCd.toLowerCase()}::${bMeta.code.toLowerCase()}`;
+      if (!batchOptionMap.has(key)) {
+        batchOptionMap.set(key, {
+          id: bMeta.id,
+          code: bMeta.code,
+          name: bMeta.name,
+          year: bMeta.year,
+          course_cd: bCrs,
+          branch_cd: bBranchCd,
+          department_id: String(b.department_id || ''),
+          aliases: bMeta.aliases,
+        });
+      }
+    }
+
+    for (const p of phases) {
+      const semNum = String(p.phase_order || p.name || '').replace(/\D/g, '').trim();
+      if (!semNum) continue;
+      const pCrs = String(p.course_cd || '').trim();
+      const pBr = String(p.branch_cd || '').trim();
+      const pBrId = String(p.branch_id || '').trim();
+      semOptSet.add(semNum);
+      const key = `${pCrs.toLowerCase()}::${pBr.toLowerCase()}::${semNum}`;
+      if (!semesterOptionMap.has(key)) {
+        semesterOptionMap.set(key, {
+          code: semNum,
+          name: String(p.name || `Semester ${semNum}`),
+          course_cd: pCrs,
+          branch_cd: pBr,
+          branch_id: pBrId,
+        });
+      }
+    }
+    if (semOptSet.size === 0) {
+      for (let n = 1; n <= 8; n++) semOptSet.add(String(n));
+    }
+
+    for (const sec of sections) {
+      const sCode = String(sec.code || sec.name || sec.id || '').trim();
+      const sName = String(sec.name || (sCode ? `Section ${sCode}` : '')).trim();
+      if (!sCode) continue;
+      const linkedCourse = sec.course_id ? courseById.get(String(sec.course_id).toLowerCase()) : null;
+      const linkedDept = sec.department_id ? deptById.get(String(sec.department_id).toLowerCase()) : null;
+      const linkedBatch = sec.batch_id ? batchById.get(String(sec.batch_id).toLowerCase()) : null;
+      const secCourseCd = String(linkedCourse?.course_cd || linkedCourse?.code || linkedBatch?.course_cd || '').trim();
+      const secBranchCd = String(linkedDept?.branch_cd || linkedDept?.code || '').trim();
+      const secBatchCd = String(linkedBatch?.batch_cd || linkedBatch?.code || linkedBatch?.year || '').trim();
+      const secSem = String(sec.semester || '').replace(/\D/g, '').trim();
+      secOptSet.add(sCode);
+      const secKey = String(sec.id || `${secCourseCd}::${secBranchCd}::${secBatchCd}::${secSem}::${sCode}`);
+      if (!sectionOptionMap.has(secKey)) {
+        sectionOptionMap.set(secKey, {
+          id: String(sec.id || sCode),
+          code: sCode,
+          name: sName,
+          course_id: String(sec.course_id || ''),
+          course_cd: secCourseCd,
+          department_id: String(sec.department_id || ''),
+          branch_cd: secBranchCd,
+          batch_id: String(sec.batch_id || ''),
+          batch_cd: secBatchCd,
+          semester: secSem,
+        });
+      }
+    }
+
+    for (const sub of subjects) {
+      const sid = String(sub.id || '');
+      if (!sid) continue;
+      const subDept = sub.department_id ? deptById.get(String(sub.department_id).toLowerCase()) : null;
+      const subBatch = sub.batch_id ? batchById.get(String(sub.batch_id).toLowerCase()) : null;
+      const sCrs = String(sub.course_cd || subDept?.course_cd || subBatch?.course_cd || '').trim();
+      const sBr = String(sub.branch_cd || subDept?.branch_cd || subDept?.code || '').trim();
+      const sBatCd = String(sub.batch_cd || subBatch?.batch_cd || subBatch?.code || '').trim();
+      const sSem = String(sub.sem_cd || sub.semester || '').replace(/\D/g, '').trim();
+      if (isRestrictedScope) {
+        const sidLow = sid.toLowerCase();
+        const scLow = String(sub.code || '').toLowerCase();
+        const subOk =
+          scope.assignedSubjectIds?.has(sidLow) ||
+          scope.assignedSubjectCodes?.has(scLow) ||
+          (sub.department_id && scope.allowedDeptIds?.has(String(sub.department_id).toLowerCase())) ||
+          (sCrs && sBr && scope.allowedCourseBranchPairs?.has(`${sCrs.toLowerCase()}::${sBr.toLowerCase()}`)) ||
+          (sBr && scope.allowedBranchCodes?.has(sBr.toLowerCase()) && (!sCrs || scope.allowedCourseCds?.has(sCrs.toLowerCase())));
+        if (!subOk) continue;
+      }
+      if (sSem) semOptSet.add(sSem);
+      subjOptMap.set(sid, {
+        id: sid,
+        code: String(sub.code || sid),
+        sub_addinfo: cleanSubjectAddInfo(sub.sub_addinfo, sub.code) || undefined,
+        name: String(sub.name || sub.code || sid),
+        course_cd: sCrs,
+        branch_cd: sBr,
+        department_id: String(sub.department_id || ''),
+        batch_id: String(sub.batch_id || ''),
+        batch_cd: sBatCd,
+        sem_cd: sSem,
+      });
+    }
+
+    // 2. Also merge any values present only in fed marks + build filterCombos
     for (const r of scopedRows) {
       const cCd = String(r.course_cd || '').trim();
-      if (cCd) courseOptMap.set(cCd.toLowerCase(), { code: cCd, name: courseNameByCode.get(cCd.toLowerCase()) || cCd });
+      if (cCd && !courseOptMap.has(cCd.toLowerCase())) {
+        courseOptMap.set(cCd.toLowerCase(), { id: cCd, code: cCd, name: courseNameByCode.get(cCd.toLowerCase()) || cCd });
+      }
 
       const bCd = String(r.branch_cd || '').trim();
-      if (bCd) branchOptMap.set(`${cCd.toLowerCase()}::${bCd.toLowerCase()}`, { code: bCd, name: branchNameByCode.get(bCd.toLowerCase()) || r.sa_branch_name || bCd, course_cd: cCd });
+      if (bCd) {
+        const resolvedBrName =
+          (cCd ? branchNameByCourseAndCode.get(`${cCd.toLowerCase()}::${bCd.toLowerCase()}`) : undefined) ||
+          r.sa_branch_name ||
+          branchNameByCode.get(bCd.toLowerCase()) ||
+          bCd;
+        const brPrefix = `${cCd.toLowerCase()}::${bCd.toLowerCase()}::`;
+        const alreadyHasBranch = Array.from(branchOptMap.keys()).some((k) => k.startsWith(brPrefix));
+        if (!alreadyHasBranch) {
+          branchOptMap.set(`${brPrefix}${resolvedBrName.toLowerCase()}`, {
+            id: String(r.st_department_id || r.sub_department_id || `${cCd}-${bCd}`),
+            code: bCd,
+            name: resolvedBrName,
+            course_cd: cCd,
+            department_id: String(r.st_department_id || r.sub_department_id || ''),
+          });
+        }
+      }
 
-      const bt = String(r.batch_cd || '').trim();
-      if (bt) batchOptSet.add(bt);
+      const rawBt = String(r.batch_cd || '').trim();
+      const btMeta = rawBt ? resolveBatchMeta(cCd, rawBt, r.st_batch_id) : null;
+      const btKey = btMeta?.code || rawBt;
+      if (btKey && btMeta) {
+        batchOptSet.add(btKey);
+        const batMapKey = `${cCd.toLowerCase()}::${bCd.toLowerCase()}::${btKey.toLowerCase()}`;
+        const batCourseWideKey = `${cCd.toLowerCase()}::::${btKey.toLowerCase()}`;
+        if (!batchOptionMap.has(batMapKey) && !batchOptionMap.has(batCourseWideKey)) {
+          batchOptionMap.set(batMapKey, {
+            id: btMeta.id,
+            code: btKey,
+            name: btMeta.name,
+            year: btMeta.year,
+            course_cd: cCd,
+            branch_cd: bCd,
+            department_id: btMeta.department_id,
+            aliases: btMeta.aliases,
+          });
+        }
+      }
 
       const sm = String(r.sem_cd || '').replace(/\D/g, '').trim();
       if (sm) semOptSet.add(sm);
 
       const sc = String(r.sec_cd || '').trim();
-      if (sc && sc.toUpperCase() !== 'ALL') secOptSet.add(sc);
+      if (sc && sc.toUpperCase() !== 'ALL') {
+        secOptSet.add(sc);
+        const secExists = Array.from(sectionOptionMap.values()).some(
+          (so) =>
+            so.code.toLowerCase() === sc.toLowerCase() &&
+            (!so.course_cd || !cCd || so.course_cd.toLowerCase() === cCd.toLowerCase()),
+        );
+        if (!secExists) {
+          sectionOptionMap.set(`row::${cCd}::${bCd}::${sc}`, {
+            id: String(r.st_section_id || sc),
+            code: sc,
+            name: String(r.st_section_name || (sc.length <= 2 ? `Section ${sc}` : sc)),
+            course_id: '',
+            course_cd: cCd,
+            department_id: String(r.st_department_id || ''),
+            branch_cd: bCd,
+            batch_id: String(r.st_batch_id || ''),
+            batch_cd: btKey,
+            semester: sm,
+          });
+        }
+      }
 
       const sid = String(r.subject_id || '');
       if (sid) {
-        subjOptMap.set(sid, {
-          id: sid,
-          code: String(r.subject_code || sid),
-          sub_addinfo: cleanSubjectAddInfo(r.subject_addinfo, r.subject_code) || undefined,
-          name: String(r.subject_name || r.subject_code || sid),
-          course_cd: cCd,
-          branch_cd: bCd,
-          sem_cd: sm,
-        });
+        if (!subjOptMap.has(sid)) {
+          subjOptMap.set(sid, {
+            id: sid,
+            code: String(r.subject_code || sid),
+            sub_addinfo: cleanSubjectAddInfo(r.subject_addinfo, r.subject_code) || undefined,
+            name: String(r.subject_name || r.subject_code || sid),
+            course_cd: cCd,
+            branch_cd: bCd,
+            department_id: String(r.sub_department_id || ''),
+            batch_id: '',
+            batch_cd: btKey,
+            sem_cd: sm,
+          });
+        }
+        const comboKey = `${cCd.toLowerCase()}::${bCd.toLowerCase()}::${btKey.toLowerCase()}::${sm}::${sid}`;
+        if (!comboMap.has(comboKey)) {
+          comboMap.set(comboKey, {
+            colg_cd: collegeInfo.code,
+            course_cd: cCd,
+            branch_cd: bCd,
+            batch_cd: btKey,
+            sem_cd: sm,
+            subject_id: sid,
+          });
+        }
       }
     }
 
@@ -4661,8 +5878,30 @@ export class ExaminationService {
         const rSem = String(r.sem_cd || '').replace(/\D/g, '') || String(r.sem_cd || '');
         if (rSem !== targetSem) return false;
       }
-      if (fSec && fSec !== 'ALL' && String(r.sec_cd || '').toUpperCase() !== 'ALL' && String(r.sec_cd || '').toLowerCase() !== fSec.toLowerCase()) {
-        return false;
+      if (fSec && fSec !== 'ALL') {
+        const secLow = fSec.toLowerCase();
+        const rSecLow = String(r.sec_cd || '').toLowerCase();
+        const stSecIdLow = String(r.st_section_id || '').toLowerCase();
+        const stSecCdLow = String(r.st_section_code || '').toLowerCase();
+        const stSecNameLow = String(r.st_section_name || '').toLowerCase();
+        const matchedSecObj = Array.from(sectionOptionMap.values()).find(
+          (so) => so.id.toLowerCase() === secLow || so.code.toLowerCase() === secLow || so.name.toLowerCase() === secLow,
+        );
+        const secTargets = new Set<string>(
+          [secLow, matchedSecObj?.id, matchedSecObj?.code, matchedSecObj?.name].filter(Boolean).map((x) => String(x).toLowerCase()),
+        );
+        if (
+          rSecLow !== 'all' &&
+          !secTargets.has(rSecLow) &&
+          !secTargets.has(stSecIdLow) &&
+          !secTargets.has(stSecCdLow) &&
+          !secTargets.has(stSecNameLow)
+        ) {
+          return false;
+        }
+        if (rSecLow === 'all' && (stSecIdLow || stSecCdLow)) {
+          if (!secTargets.has(stSecIdLow) && !secTargets.has(stSecCdLow) && !secTargets.has(stSecNameLow)) return false;
+        }
       }
       if (fSubj && fSubj !== 'ALL' && String(r.subject_id) !== fSubj && String(r.subject_code || '').toLowerCase() !== fSubj.toLowerCase()) {
         return false;
@@ -4676,10 +5915,12 @@ export class ExaminationService {
       return true;
     });
 
-    // Determine active exam columns & subjects present in filtered set
-    const presentExamSet = new Set(filteredRows.map((r: any) => String(r.exam_type || '').toUpperCase()));
-    const activeExamTypes = allAllowedExams.filter((ex) =>
-      query?.exams ? requestedExams.includes(ex) : presentExamSet.has(ex),
+    // Determine active exam columns & subjects present in filtered set (including Sessional, Practical INT/EXT & renamed labels)
+    const presentExamSet = new Set<string>(filteredRows.map((r: any) => this.normalizeExamTypeKey(r.exam_type)));
+    const activeExamTypes = this.sortExamTypesCanonical(
+      query?.exams
+        ? requestedExams.filter((ex) => presentExamSet.size === 0 || presentExamSet.has(ex))
+        : presentExamSet,
     );
     const displayExamTypes = activeExamTypes.length > 0 ? activeExamTypes : ['UT', 'MID'];
 
@@ -4704,6 +5945,22 @@ export class ExaminationService {
       if (!studentRowMap.has(stKey)) {
         const primaryReg = resolvePrimaryRegNo(r);
         const rollVal = resolveStudentRollNo(r);
+        const cCdStr = String(r.course_cd || '').trim();
+        const bCdStr = String(r.branch_cd || '').trim();
+        const smStr = String(r.sem_cd || '').replace(/\D/g, '').trim() || String(r.sem_cd || '').trim();
+        const stBtMeta = r.batch_cd ? resolveBatchMeta(cCdStr, String(r.batch_cd || ''), r.st_batch_id) : null;
+        const resolvedCourseName = (cCdStr ? courseNameByCode.get(cCdStr.toLowerCase()) : '') || cCdStr;
+        const resolvedBranchName =
+          (cCdStr && bCdStr ? branchNameByCourseAndCode.get(`${cCdStr.toLowerCase()}::${bCdStr.toLowerCase()}`) : '') ||
+          (bCdStr ? branchNameByCode.get(bCdStr.toLowerCase()) : '') ||
+          r.sa_branch_name ||
+          bCdStr;
+        const rawBatchLabel = stBtMeta?.year
+          ? `Batch ${stBtMeta.year}`
+          : String(stBtMeta?.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+        const resolvedSemName =
+          (cCdStr && bCdStr && smStr ? semesterOptionMap.get(`${cCdStr.toLowerCase()}::${bCdStr.toLowerCase()}::${smStr}`)?.name : '') ||
+          (smStr ? `Semester ${smStr}` : '');
         studentRowMap.set(stKey, {
           id: stKey,
           reg_no: primaryReg,
@@ -4712,10 +5969,17 @@ export class ExaminationService {
           university_roll_no: rollVal,
           student_name: r.student_name || 'Student',
           colg_cd: collegeInfo.code,
-          course_cd: r.course_cd || '',
-          branch_cd: r.branch_cd || '',
-          batch_cd: r.batch_cd || '',
-          sem_cd: r.sem_cd || '',
+          college_name: collegeInfo.name,
+          course_cd: cCdStr,
+          course_name: resolvedCourseName,
+          branch_cd: bCdStr,
+          branch_name: resolvedBranchName,
+          department_id: r.st_department_id || '',
+          batch_cd: stBtMeta?.code || r.batch_cd || '',
+          batch_name: rawBatchLabel || (r.batch_cd ? `Batch ${r.batch_cd}` : ''),
+          sem_cd: smStr,
+          sem_name: resolvedSemName,
+          sec_id: r.st_section_id || '',
           sec_cd: r.sec_cd || 'ALL',
           marks: {} as Record<string, Record<string, { obt: number; total: number; pct: number | null; updated_at: string }>>,
           total_obt: 0,
@@ -4728,11 +5992,17 @@ export class ExaminationService {
       const ex = String(r.exam_type || '').toUpperCase();
       const obt = Number(r.obt_marks || 0);
       const tot = Number(r.total_marks || 0);
+      const rBtMeta = r.batch_cd ? resolveBatchMeta(String(r.course_cd || ''), String(r.batch_cd || ''), r.st_batch_id) : null;
       stObj.marks[sid][ex] = {
         obt,
         total: tot,
         pct: tot > 0 ? Number(((obt / tot) * 100).toFixed(1)) : null,
         updated_at: r.updated_at,
+        sem_cd: String(r.sem_cd || '').replace(/\D/g, '') || String(r.sem_cd || ''),
+        batch_cd: rBtMeta?.code || String(r.batch_cd || ''),
+        course_cd: String(r.course_cd || ''),
+        branch_cd: String(r.branch_cd || ''),
+        sec_cd: String(r.sec_cd || 'ALL'),
       };
       stObj.total_obt += obt;
       stObj.total_max += tot;
@@ -4785,14 +6055,26 @@ export class ExaminationService {
       }).filter((p): p is number => p !== null);
 
       const passCount = subPcts.filter((p) => p >= 40).length;
+      const subjCrsLow = String(subj.course_cd || '').trim().toLowerCase();
+      const subjBrLow = String(subj.branch_cd || '').trim().toLowerCase();
+      const subjSemDigits = String(subj.sem_cd || '').replace(/\D/g, '').trim();
       return {
         subject_id: subj.id,
         subject_code: subj.code,
         sub_addinfo: subj.sub_addinfo,
         subject_name: subj.name,
         course_cd: subj.course_cd,
+        course_name: (subjCrsLow ? courseNameByCode.get(subjCrsLow) : '') || subj.course_cd,
         branch_cd: subj.branch_cd,
+        branch_name:
+          (subjCrsLow && subjBrLow ? branchNameByCourseAndCode.get(`${subjCrsLow}::${subjBrLow}`) : '') ||
+          (subjBrLow ? branchNameByCode.get(subjBrLow) : '') ||
+          subj.branch_cd,
         sem_cd: subj.sem_cd,
+        sem_name:
+          (subjCrsLow && subjBrLow && subjSemDigits
+            ? semesterOptionMap.get(`${subjCrsLow}::${subjBrLow}::${subjSemDigits}`)?.name
+            : '') || (subjSemDigits ? `Semester ${subjSemDigits}` : ''),
         studentsCount: subStudents.length,
         examBreakdown,
         overallAvgPct: subPcts.length > 0 ? Number((subPcts.reduce((a, b) => a + b, 0) / subPcts.length).toFixed(1)) : null,
@@ -4815,17 +6097,31 @@ export class ExaminationService {
         warning: scope.warning,
       },
       studentView: false,
+      clientFilterReady: scopedRows.length <= 25000,
       examTypes: displayExamTypes,
       subjects: reportSubjects,
       students,
       subjectAnalytics,
       filterOptions: {
+        colleges: collegeOpts,
         courses: Array.from(courseOptMap.values()).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })),
-        branches: Array.from(branchOptMap.values()).sort((a, b) => a.name.localeCompare(b.name)),
+        branches: Array.from(branchOptMap.values()).sort((a, b) => {
+          const crsCmp = String(a.course_cd || '').localeCompare(String(b.course_cd || ''), undefined, { numeric: true });
+          if (crsCmp !== 0) return crsCmp;
+          return a.name.localeCompare(b.name);
+        }),
         batches: Array.from(batchOptSet).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+        batchOptions: Array.from(batchOptionMap.values()).sort((a, b) => {
+          const yDiff = (Number(b.year) || 0) - (Number(a.year) || 0);
+          if (yDiff !== 0) return yDiff;
+          return a.code.localeCompare(b.code, undefined, { numeric: true });
+        }),
         semesters: Array.from(semOptSet).sort((a, b) => Number(a) - Number(b)).map((s) => ({ code: s, name: `Semester ${s}` })),
+        semesterOptions: Array.from(semesterOptionMap.values()).sort((a, b) => Number(a.code) - Number(b.code)),
         sections: Array.from(secOptSet).sort(),
+        sectionOptions: Array.from(sectionOptionMap.values()).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })),
         subjects: Array.from(subjOptMap.values()).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })),
+        filterCombos: Array.from(comboMap.values()),
       },
       kpis: {
         totalStudents: students.length,
@@ -4907,9 +6203,18 @@ export class ExaminationService {
     const ws = wb.addWorksheet('Marks_Evaluation_Report', {
       views: [{ state: 'frozen', xSplit: 4, ySplit: 3 }],
     });
-    const baseHeaders = ['sl_no', 'reg_no', 'roll_no', 'student_name', 'colg_cd', 'course_cd', 'branch_cd', 'batch_cd', 'sem_cd', 'sec_cd'];
+    const baseHeaders = ['Sl No', 'Reg No', 'Roll No', 'Student Name', 'College', 'Course', 'Branch', 'Batch', 'Semester', 'Section'];
     const subjectColors = ['FFF36C21', 'FF5B4BFF', 'FF0D9488', 'FF0284C7', 'FF7C3AED', 'FFDB2777'];
-    const examColors: Record<string, string> = { UT: 'FF4F46E5', MID: 'FF0D9488', PREU: 'FFD97706', EXTU: 'FFE11D48' };
+    const examColors: Record<string, string> = {
+      UT: 'FF4F46E5',
+      MID: 'FF0D9488',
+      '1ST SESSIONAL': 'FF0D9488',
+      '2ND SESSIONAL': 'FF0284C7',
+      PREU: 'FFD97706',
+      EXTU: 'FFE11D48',
+      INT: 'FF0891B2',
+      EXT: 'FF059669',
+    };
     const r1 = ws.getRow(1);
     const r2 = ws.getRow(2);
     const r3 = ws.getRow(3);
@@ -4984,7 +6289,18 @@ export class ExaminationService {
           : st.roll_no && st.roll_no !== regVal
             ? st.roll_no
             : '';
-      const vals = [st.sl_no, regVal, rollVal, st.student_name, st.colg_cd, st.course_cd, st.branch_cd, st.batch_cd, st.sem_cd, st.sec_cd];
+      const vals = [
+        st.sl_no,
+        regVal,
+        rollVal,
+        st.student_name,
+        st.college_name || report?.college?.name || st.colg_cd,
+        st.course_name || st.course_cd,
+        st.branch_name || st.branch_cd,
+        st.batch_name || st.batch_cd,
+        st.sem_name || (st.sem_cd ? `Semester ${st.sem_cd}` : ''),
+        st.sec_cd,
+      ];
       vals.forEach((v, cIdx) => {
         const c = row.getCell(cIdx + 1);
         const isIdCol = cIdx === 1 || cIdx === 2;

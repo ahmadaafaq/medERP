@@ -7,6 +7,7 @@ import FacultyAcademicCascadingDropdown, {
   AcademicCascadingState,
 } from '@/components/faculty/FacultyAcademicCascadingDropdown';
 import { getTenantSlug, getTenantName } from '@/hooks/useTenantAcademicData';
+import { EXAM_PAPER_MODE_OPTIONS, formatExamPaperModeLabel, inferExamModeFromPaper, normalizeExamPaperMode } from '@/lib/exam-formatters';
 
 interface Department {
   id: string;
@@ -116,6 +117,7 @@ interface ExamPaper {
   room_no?: string;
   hall_name?: string;
   type?: string;
+  exam_mode?: string;
   created_by?: string;
   sections?: PaperSection[];
 }
@@ -253,6 +255,7 @@ export default function FacultyMarksPage() {
 
   const [tenantName, setTenantName] = useState<string>('');
   const [facultyDeptName, setFacultyDeptName] = useState<string>('');
+  const [evaluationExamMode, setEvaluationExamMode] = useState<string>('UT');
   const [firmMode, setFirmMode] = useState<string>('NONMED');
 
   // ── Dynamic Course & Subject Linker Cascade State ────────────────────
@@ -358,6 +361,15 @@ export default function FacultyMarksPage() {
       setSelectedPaperId(activePaper.id);
     }
   }, [activePaper, selectedPaperId]);
+
+  useEffect(() => {
+    if (!activePaper) return;
+    const mode =
+      normalizeExamPaperMode(activePaper.exam_mode || (activePaper as any).examMode) ||
+      inferExamModeFromPaper(activePaper.name, activePaper.code, activePaper.type) ||
+      'UT';
+    setEvaluationExamMode(mode);
+  }, [activePaper?.id, activePaper?.code, activePaper?.exam_mode]);
 
   const paperCompetencies = useMemo(() => {
     const targetPaper = activePaper || filteredPapers[0] || null;
@@ -1197,6 +1209,7 @@ export default function FacultyMarksPage() {
               room_no: p.room_no || '',
               hall_name: p.hall_name || '',
               type: p.type || 'THEORY',
+              exam_mode: p.exam_mode || p.examMode || '',
               created_by: p.created_by,
               sections: parsedSections.length > 0 ? parsedSections : createGenericPaperSections(p.name, Number(p.max_marks || 100), isNonMed),
             };
@@ -1697,15 +1710,25 @@ export default function FacultyMarksPage() {
 
     const evaluatedTotal = calculatedStudentTotal;
 
+    const effectiveMode =
+      normalizeExamPaperMode(evaluationExamMode || activePaper.exam_mode) ||
+      inferExamModeFromPaper(activePaper.name, activePaper.code, activePaper.type) ||
+      'UT';
+    let syncedLabel = '';
     try {
-      await fetch(`${API_BASE}/exams/results?tenant=${slug}`, {
+      const res = await fetch(`${API_BASE}/exams/results?tenant=${slug}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}`, 'x-tenant-slug': slug },
         body: JSON.stringify({
           studentId: selectedStudent.id,
           rollno: selectedStudent.rollno,
+          registrationNo: selectedStudent.registration_no,
           studentName: selectedStudent.name,
           paperId: activePaper.id,
+          paperCode: activePaper.code,
+          examMode: effectiveMode,
+          subjectId: activePaper.subject_id || selectedSubject || academicCascade?.subject?.id || undefined,
+          subjectCode: activePaper.subject_code || academicCascade?.subject?.code || undefined,
           marksObtained: evaluatedTotal,
           questionMarks: sanitizedQMarks,
           subPartMarks: sanitizedSubMarks,
@@ -1713,6 +1736,13 @@ export default function FacultyMarksPage() {
           practicalMark: hasPracticalSec ? sanitizedPractical : 0,
         }),
       });
+      if (res.ok) {
+        const savedJson = await res.json().catch(() => ({}));
+        const savedData = savedJson?.data || savedJson;
+        if (savedData?.report_synced) {
+          syncedLabel = ` (Synced to Marks Report: ${formatExamPaperModeLabel(savedData.exam_mode || effectiveMode)})`;
+        }
+      }
     } catch (err) {
       console.error('Error saving student result:', err);
     }
@@ -1749,9 +1779,9 @@ export default function FacultyMarksPage() {
 
     if (nextStudent) {
       setSelectedStudentId(nextStudent.id);
-      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${evaluatedTotal.toFixed(2)} / ${activePaper.max_marks} Marks) saved! Next student loaded: ${nextStudent.name}`);
+      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${evaluatedTotal.toFixed(2)} / ${activePaper.max_marks} Marks) saved${syncedLabel}! Next student loaded: ${nextStudent.name}`);
     } else {
-      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${evaluatedTotal.toFixed(2)} / ${activePaper.max_marks} Marks) saved! All students in roster evaluated.`);
+      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${evaluatedTotal.toFixed(2)} / ${activePaper.max_marks} Marks) saved${syncedLabel}! All students in roster evaluated.`);
     }
 
     setTimeout(() => setSaveSuccessMsg(''), 5000);
@@ -1919,8 +1949,13 @@ export default function FacultyMarksPage() {
                             })()}
                           </h4>
 
-                          <div className="inline-block px-3 py-1 rounded-full bg-[#FFF4EC] text-[#F36C21] border border-[#F36C21]/30 text-[10px] font-extrabold uppercase tracking-tight truncate max-w-full">
-                            {(paper.type || 'EXAM').toUpperCase()} &quot;{paper.topic_name || (paper.paper_set ? `SET ${paper.paper_set}` : paper.subject_name || paper.name)}&quot;
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end max-w-full">
+                            <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[10px] font-black uppercase">
+                              {formatExamPaperModeLabel(paper.exam_mode || inferExamModeFromPaper(paper.name, paper.code, paper.type))}
+                            </span>
+                            <div className="inline-block px-3 py-1 rounded-full bg-[#FFF4EC] text-[#F36C21] border border-[#F36C21]/30 text-[10px] font-extrabold uppercase tracking-tight truncate max-w-full">
+                              {(paper.type || 'EXAM').toUpperCase()} &quot;{paper.topic_name || (paper.paper_set ? `SET ${paper.paper_set}` : paper.subject_name || paper.name)}&quot;
+                            </div>
                           </div>
 
                           <div className="text-[11px] text-[#4E5969] dark:text-slate-400 font-bold space-y-0.5">
@@ -2110,10 +2145,28 @@ export default function FacultyMarksPage() {
                         </div>
                       </div>
 
-                      <div className="text-right bg-[#F8FAFC] dark:bg-slate-800 p-3.5 rounded-xl border border-[#E7EAF3] dark:border-slate-700">
-                        <span className="text-[10px] font-black text-[#4E5969] dark:text-slate-400 uppercase block">Live Calculated Score</span>
-                        <span className="text-2xl font-black text-[#00C48C]">{calculatedStudentTotal.toFixed(2)}</span>
-                        <span className="text-xs font-black text-[#4E5969] dark:text-slate-400"> / {activePaper.max_marks}</span>
+                      <div className="flex items-center gap-2.5 flex-wrap justify-end">
+                        <div className="bg-[#F8FAFC] dark:bg-slate-800 p-2.5 rounded-xl border border-[#F36C21]/30">
+                          <span className="text-[9px] font-black text-[#F36C21] uppercase block mb-1">
+                            Report Paper Mode
+                          </span>
+                          <select
+                            value={evaluationExamMode}
+                            onChange={(e) => setEvaluationExamMode(e.target.value)}
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#F36C21]/40 text-xs font-black text-[#1B1E28] dark:text-white focus:outline-none focus:border-[#5B4BFF]"
+                          >
+                            {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label} ({opt.description})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="text-right bg-[#F8FAFC] dark:bg-slate-800 p-3.5 rounded-xl border border-[#E7EAF3] dark:border-slate-700">
+                          <span className="text-[10px] font-black text-[#4E5969] dark:text-slate-400 uppercase block">Calculated Total Score</span>
+                          <span className="text-2xl font-black text-[#00C48C]">{calculatedStudentTotal.toFixed(2)}</span>
+                          <span className="text-xs font-black text-[#4E5969] dark:text-slate-400"> / {activePaper.max_marks}</span>
+                        </div>
                       </div>
                     </div>
 

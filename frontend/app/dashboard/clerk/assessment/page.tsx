@@ -5,6 +5,7 @@ import Link from 'next/link';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import MarksExcelModal from '../../../../components/examination/MarksExcelModal';
+import { EXAM_PAPER_MODE_OPTIONS, formatExamPaperModeLabel } from '../../../../lib/exam-formatters';
 
 interface SubQuestion {
   id: string;
@@ -162,6 +163,7 @@ export default function ClerkAssessmentMasterPage() {
   // Tab 2 & 3 States
   const [paperTitle, setPaperTitle] = useState('MBBS Physiology Sessional Exam');
   const [paperCode, setPaperCode] = useState('MED-2025-PHY-T1');
+  const [paperMode, setPaperMode] = useState('UT');
   const [paperDuration, setPaperDuration] = useState(180);
   const [paperTotalMarks, setPaperTotalMarks] = useState(100);
   const [designedPapers, setDesignedPapers] = useState<any[]>([]);
@@ -695,12 +697,13 @@ export default function ClerkAssessmentMasterPage() {
       id: Date.now().toString(),
       code: paperCode,
       name: paperTitle,
+      exam_mode: paperMode || 'UT',
       duration: paperDuration,
       maxMarks: paperTotalMarks,
       status: 'Ready for Publishing',
     };
     setDesignedPapers([newPaper, ...designedPapers]);
-    setAlert({ type: 'success', message: `Exam Paper '${paperTitle}' designed successfully!` });
+    setAlert({ type: 'success', message: `Exam Paper '${paperTitle}' (${formatExamPaperModeLabel(paperMode)}) designed successfully!` });
     setActiveTab('publish');
   };
 
@@ -1339,7 +1342,7 @@ export default function ClerkAssessmentMasterPage() {
 
                 <form onSubmit={handleSavePaperDesign} className="space-y-6">
                   {/* Paper Header Inputs */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                     <div>
                       <label className="block text-[11px] font-semibold uppercase text-slate-300 mb-1">
                         Exam Paper Title *
@@ -1364,6 +1367,23 @@ export default function ClerkAssessmentMasterPage() {
                         className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono text-xs focus:ring-2 focus:ring-indigo-500"
                         required
                       />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase text-amber-400 mb-1">
+                        Paper Mode *
+                      </label>
+                      <select
+                        value={paperMode}
+                        onChange={(e) => setPaperMode(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-amber-500/50 text-white font-bold text-xs focus:ring-2 focus:ring-amber-500"
+                      >
+                        {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label} ({opt.description})
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
                     <div>

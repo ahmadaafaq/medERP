@@ -147,17 +147,7 @@ export default function FacultyAcademicCascadingDropdown({
     return () => {
       active = false;
     };
-  }, [
-    tenantSlug,
-    facultyId,
-    selectedCollegeCd,
-    selectedCourseCd,
-    selectedBranchCd,
-    selectedBatchCd,
-    selectedSemCd,
-    selectedSecCd,
-    selectedSubjectCd,
-  ]);
+  }, [tenantSlug, facultyId, onlyLinkedSubjects]);
 
   // 1. Initial Load: Fetch Colleges
   useEffect(() => {
@@ -530,9 +520,20 @@ export default function FacultyAcademicCascadingDropdown({
     }
   };
 
-  // Auto-sync Subject & notify parent
+  const lastEmittedSigRef = useRef<string>('');
+
+  // Auto-sync Subject & notify parent only once cascade dropdowns have stabilized
   useEffect(() => {
-    if (loadingLinked) return;
+    if (
+      loadingLinked ||
+      loadingColleges ||
+      loadingCourses ||
+      loadingBranches ||
+      loadingBatches ||
+      loadingSemesters
+    ) {
+      return;
+    }
 
     let nextSub = subjectCd;
     if (visibleSubjects.length > 0) {
@@ -553,13 +554,30 @@ export default function FacultyAcademicCascadingDropdown({
       const semObj = visibleSemesters.find((s) => String(s.sem_cd) === String(semCd) || s.code === semCd) || null;
       const subObj = visibleSubjects.find((s) => s.code === nextSub || s.id === nextSub || s.sub_cd === nextSub) || null;
 
+      if (!colObj || !crsObj || !brObj || !batObj || !semObj) return;
+
+      const normalizedSec = secCd !== 'all' ? normalizeSection(secCd) : null;
+      const nextSig = [
+        colObj.colg_cd,
+        crsObj.course_cd,
+        brObj.branch_cd,
+        batObj.batch_cd,
+        semObj.sem_cd || semObj.code,
+        normalizedSec || 'all',
+        subObj?.code || subObj?.sub_cd || '',
+        onlyLinked ? '1' : '0',
+      ].join('|');
+
+      if (nextSig === lastEmittedSigRef.current) return;
+      lastEmittedSigRef.current = nextSig;
+
       onSelectionChangeRef.current({
         college: colObj,
         course: crsObj,
         branch: brObj,
         batch: batObj,
         semester: semObj,
-        section: secCd !== 'all' ? normalizeSection(secCd) : null,
+        section: normalizedSec,
         allSections: visibleSections,
         subject: subObj,
         allSubjects: visibleSubjects,
@@ -568,6 +586,11 @@ export default function FacultyAcademicCascadingDropdown({
     }
   }, [
     loadingLinked,
+    loadingColleges,
+    loadingCourses,
+    loadingBranches,
+    loadingBatches,
+    loadingSemesters,
     colgCd,
     courseCd,
     branchCd,

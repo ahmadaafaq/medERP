@@ -132,3 +132,75 @@ export function formatSemester(semester?: string | number | null, section?: stri
   if (secStr) return secStr;
   return '';
 }
+
+export interface ExamPaperModeOption {
+  value: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const EXAM_PAPER_MODE_OPTIONS: ExamPaperModeOption[] = [
+  { value: 'UT', label: '1. UT', shortLabel: 'UT', description: 'Unit Test' },
+  { value: 'MID', label: '2. MID', shortLabel: 'MID', description: 'Mid Term' },
+  { value: '1ST SESSIONAL', label: '3. 1st Sess', shortLabel: '1st Sess', description: '1st Sessional' },
+  { value: '2ND SESSIONAL', label: '4. 2nd Sess', shortLabel: '2nd Sess', description: '2nd Sessional' },
+  { value: 'PREU', label: '5. PREU', shortLabel: 'PREU', description: 'Pre-University' },
+  { value: 'EXTU', label: '6. EXTU', shortLabel: 'EXTU', description: 'External Univ.' },
+];
+
+export function normalizeExamPaperMode(rawMode?: string | null): string {
+  const clean = String(rawMode || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!clean) return '';
+  const aliases: Record<string, string> = {
+    '1. UT': 'UT',
+    'UNIT TEST': 'UT',
+    '2. MID': 'MID',
+    'MID TERM': 'MID',
+    'MID-TERM': 'MID',
+    '3. 1ST SESS': '1ST SESSIONAL',
+    '1ST SESS': '1ST SESSIONAL',
+    '1ST SESS.': '1ST SESSIONAL',
+    '1 SESS': '1ST SESSIONAL',
+    '1ST SESSIONAL': '1ST SESSIONAL',
+    'FIRST SESSIONAL': '1ST SESSIONAL',
+    '4. 2ND SESS': '2ND SESSIONAL',
+    '2ND SESS': '2ND SESSIONAL',
+    '2ND SESS.': '2ND SESSIONAL',
+    '2 SESS': '2ND SESSIONAL',
+    '2ND SESSIONAL': '2ND SESSIONAL',
+    'SECOND SESSIONAL': '2ND SESSIONAL',
+    '5. PREU': 'PREU',
+    'PRE-UNIVERSITY': 'PREU',
+    'PRE UNIVERSITY': 'PREU',
+    '6. EXTU': 'EXTU',
+    'EXTERNAL UNIV': 'EXTU',
+    'EXTERNAL UNIV.': 'EXTU',
+    'EXTERNAL UNIVERSITY': 'EXTU',
+  };
+  return aliases[clean] || clean;
+}
+
+export function inferExamModeFromPaper(name?: string | null, code?: string | null, paperType?: string | null): string {
+  const hay = `${name || ''} ${code || ''}`.trim();
+  if (hay) {
+    if (/\b(2nd|second|ii)\s*(sess|sessional)\b|\bsess(?:ional)?[\s\-_]*(?:2|ii)\b/i.test(hay)) return '2ND SESSIONAL';
+    if (/\b(1st|first|i)\s*(sess|sessional)\b|\bsess(?:ional)?[\s\-_]*(?:1|i)\b|\bsessional\b/i.test(hay)) return '1ST SESSIONAL';
+    if (/\bpre[\s\-_]*u(?:niv(?:ersity)?)?\b/i.test(hay)) return 'PREU';
+    if (/\bext[\s\-_]*u(?:niv(?:ersity)?)?\b|\bexternal\s*univ/i.test(hay)) return 'EXTU';
+    if (/\bmid[\s\-_]*(?:term|sem)?\b/i.test(hay)) return 'MID';
+    if (/\bunit\s*test\b|\bunit\s*exam\b|\but[\s\-_]*[123]?\b|-t\d+\b/i.test(hay)) return 'UT';
+  }
+  if ((paperType || '').toUpperCase() === 'PRACTICAL') return 'INT';
+  return 'UT';
+}
+
+export function formatExamPaperModeLabel(rawMode?: string | null): string {
+  const norm = normalizeExamPaperMode(rawMode);
+  if (!norm) return 'UT';
+  const hit = EXAM_PAPER_MODE_OPTIONS.find((o) => o.value === norm);
+  if (hit) return hit.shortLabel;
+  if (norm === 'INT') return 'INT Marks';
+  if (norm === 'EXT') return 'EXT Marks';
+  return norm;
+}

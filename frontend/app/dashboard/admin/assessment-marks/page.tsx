@@ -6,6 +6,12 @@ import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import { useRolePermissions } from '../../../../lib/useRolePermissions';
 import MarksExcelModal from '../../../../components/examination/MarksExcelModal';
+import {
+  EXAM_PAPER_MODE_OPTIONS,
+  formatExamPaperModeLabel,
+  inferExamModeFromPaper,
+  normalizeExamPaperMode,
+} from '../../../../lib/exam-formatters';
 
 // ─── Interfaces conforming strictly to RestrictAPI.md (Zero GUID Standard) ──
 interface College {
@@ -134,6 +140,7 @@ interface ExamPaper {
   duration_mins?: number;
   sections_count?: number;
   type?: string;
+  exam_mode?: string;
   status?: string;
   subject_id?: string;
   subject_code?: string;
@@ -216,6 +223,7 @@ export default function AdminAssessmentMarksPage() {
   // ─── Step 2: Exam Papers ───────────────────────────────────────────────────
   const [allFetchedPapers, setAllFetchedPapers] = useState<ExamPaper[]>([]);
   const [selectedPaperCode, setSelectedPaperCode] = useState<string>('');
+  const [evaluationExamMode, setEvaluationExamMode] = useState<string>('UT');
 
   // ─── Step 3: Students & Roster ─────────────────────────────────────────────
   const [students, setStudents] = useState<StudentRow[]>([]);
@@ -728,6 +736,15 @@ export default function AdminAssessmentMarksPage() {
     return filteredPapers.find(p => p.code === selectedPaperCode) || null;
   }, [filteredPapers, selectedPaperCode]);
 
+  useEffect(() => {
+    if (!activePaper) return;
+    const mode =
+      normalizeExamPaperMode(activePaper.exam_mode || (activePaper as any).examMode) ||
+      inferExamModeFromPaper(activePaper.name, activePaper.code, activePaper.type) ||
+      'UT';
+    setEvaluationExamMode(mode);
+  }, [activePaper?.id, activePaper?.code, activePaper?.exam_mode]);
+
   // ─── Fetch Students Directly from PostgreSQL Student Master ─────────────────
   const fetchStudentRoster = async () => {
     if (!activePaper || !selectedPaperCode) {
@@ -1007,6 +1024,15 @@ export default function AdminAssessmentMarksPage() {
     const maxMarks = activePaper.max_marks || 80;
     const passingMarks = activePaper.passing_marks || (maxMarks * 0.4);
     const isPass = calculatedStudentTotal >= passingMarks;
+    const selSubjObj = allSubjects.find(s =>
+      String(s.code) === String(selectedSubjectCd) ||
+      String(s.subject_cd) === String(selectedSubjectCd) ||
+      String(s.id) === String(selectedSubjectCd)
+    );
+    const effectiveMode =
+      normalizeExamPaperMode(evaluationExamMode || activePaper.exam_mode) ||
+      inferExamModeFromPaper(activePaper.name, activePaper.code, activePaper.type) ||
+      'UT';
 
     try {
       const res = await fetch(`${API_BASE}/exams/results?tenant=${slug}`, {
@@ -1019,6 +1045,9 @@ export default function AdminAssessmentMarksPage() {
           studentName: selectedStudent.name,
           paperId: activePaper.id || activePaper.code,
           paperCode: activePaper.code,
+          examMode: effectiveMode,
+          subjectId: activePaper.subject_id || selSubjObj?.id || selSubjObj?.code || selectedSubjectCd || undefined,
+          subjectCode: activePaper.subject_code || selSubjObj?.code || selectedSubjectCd || undefined,
           marksObtained: calculatedStudentTotal,
           questionMarks: questionMarksMap,
           subPartMarks: subPartMarksMap,
@@ -1031,6 +1060,8 @@ export default function AdminAssessmentMarksPage() {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.message || 'Failed to save result in database');
       }
+      const savedJson = await res.json().catch(() => ({}));
+      const savedData = savedJson?.data || savedJson;
 
       setStudents(prev => {
         const nextList = prev.map(s => {
@@ -1055,7 +1086,10 @@ export default function AdminAssessmentMarksPage() {
         return nextList;
       });
 
-      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${calculatedStudentTotal.toFixed(2)} / ${maxMarks} Marks) saved successfully to PostgreSQL database!`);
+      const syncBadgeText = savedData?.report_synced
+        ? ` • Synced to Marks Report [${formatExamPaperModeLabel(savedData.exam_mode || effectiveMode)}: OBT M ${calculatedStudentTotal.toFixed(2)} / Total M ${maxMarks}]`
+        : '';
+      setSaveSuccessMsg(`Evaluation for ${selectedStudent.name} (${calculatedStudentTotal.toFixed(2)} / ${maxMarks} Marks) saved successfully!${syncBadgeText}`);
       setTimeout(() => setSaveSuccessMsg(''), 4000);
     } catch (e: any) {
       console.error('Save evaluation error:', e);
@@ -1429,8 +1463,13 @@ export default function AdminAssessmentMarksPage() {
                           : 'bg-[#F6F8FC] dark:bg-slate-900 border-[#E7EAF3] dark:border-slate-800 hover:border-[#5B4BFF] hover:shadow-sm'
                       }`}
                     >
-                      <div className="flex items-start justify-between">
-                        <span className="text-[10px] font-mono text-[#F36C21] font-black">[{paper.code}]</span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-mono text-[#F36C21] font-black">[{paper.code}]</span>
+                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                            {formatExamPaperModeLabel(paper.exam_mode || inferExamModeFromPaper(paper.name, paper.code, paper.type))}
+                          </span>
+                        </div>
                         {isActive ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-[#00C48C] text-white shadow-sm">
                             ✓ Active Paper
@@ -1608,11 +1647,30 @@ export default function AdminAssessmentMarksPage() {
                       </p>
                     </div>
 
-                    <div className="text-right bg-[#F6F8FC] dark:bg-slate-900 p-3 rounded-xl border border-[#E7EAF3] dark:border-slate-800">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase block">Calculated Total Score</span>
-                      <span className={`text-xl font-black ${calculatedStudentTotal > 0 ? 'text-[#00C48C]' : 'text-slate-700 dark:text-slate-200'}`}>
-                        {calculatedStudentTotal.toFixed(2)} / {activePaper?.max_marks || 80}
-                      </span>
+                    <div className="flex items-center gap-3 flex-wrap justify-end">
+                      <div className="bg-[#F6F8FC] dark:bg-slate-900 p-2.5 rounded-xl border border-[#F36C21]/30">
+                        <span className="text-[9px] font-black text-[#F36C21] uppercase block mb-1">
+                          Report Exam Nature (OBT M / Total M)
+                        </span>
+                        <select
+                          value={evaluationExamMode}
+                          onChange={(e) => setEvaluationExamMode(e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-[#F36C21]/40 text-xs font-black text-slate-900 dark:text-white focus:outline-none focus:border-[#5B4BFF]"
+                        >
+                          {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label} ({opt.description})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="text-right bg-[#F6F8FC] dark:bg-slate-900 p-3 rounded-xl border border-[#E7EAF3] dark:border-slate-800">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Calculated Total Score</span>
+                        <span className={`text-xl font-black ${calculatedStudentTotal > 0 ? 'text-[#00C48C]' : 'text-slate-700 dark:text-slate-200'}`}>
+                          {calculatedStudentTotal.toFixed(2)} / {activePaper?.max_marks || 80}
+                        </span>
+                      </div>
                     </div>
                   </div>
 

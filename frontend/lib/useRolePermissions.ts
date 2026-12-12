@@ -119,8 +119,15 @@ export function useRolePermissions(explicitTenantSlug?: string, explicitRole?: s
       }
       if (!role) role = 'ADMIN';
 
+      const authToken =
+        typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
       const res = await fetch(`/api/firms/${slug}/role-permissions?role=${role}&_t=${Date.now()}`, {
         cache: 'no-store',
+        credentials: 'include',
+        headers: {
+          'x-tenant-slug': slug,
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
       });
 
       if (res.ok) {

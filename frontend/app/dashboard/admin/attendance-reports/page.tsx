@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Sidebar from '../../../../components/Sidebar';
 import Header from '../../../../components/Header';
 import { cleanSubjectAddInfo, formatSubjectHeaderLabel } from '../../../../lib/subject-label';
+import { formatSectionLabel } from '../../../../hooks/useTenantAcademicData';
 
 interface College {
   id?: string;
@@ -240,6 +241,7 @@ export default function MISAttendanceReportsPage() {
       }
 
       // Fetch Courses for active college
+      setSelectedSubjectId('all');
       await fetchCoursesForCollege(userColg, slug);
     } catch (e) {
       console.error('Failed to initialize colleges and metadata:', e);
@@ -389,6 +391,7 @@ export default function MISAttendanceReportsPage() {
   // Change Handlers
   const handleCollegeChange = async (colgCode: string) => {
     setSelectedCollege(colgCode);
+    setSelectedSubjectId('all');
     const foundCol = colleges.find((c) => c.code === colgCode || c.id === colgCode);
     const slug = foundCol?.slug || (String(colgCode).includes('team') ? 'team-university' : selectedTenantSlug);
     setSelectedTenantSlug(slug);
@@ -403,6 +406,7 @@ export default function MISAttendanceReportsPage() {
 
   const handleCourseChange = async (courseCode: string) => {
     setSelectedCourse(courseCode);
+    setSelectedSubjectId('all');
     const foundCol = colleges.find((c) => c.code === selectedCollege || c.id === selectedCollege);
     const slug = foundCol?.slug || selectedTenantSlug || getTenantSlug();
     await fetchBranchesAndBatches(selectedCollege, courseCode, undefined, slug);
@@ -443,7 +447,7 @@ export default function MISAttendanceReportsPage() {
         branch_cd: selectedBranch || '1',
         batch_cd: selectedBatch || '2',
         sem_cd: selectedSem || '1',
-        section_cd: selectedSection || '1',
+        section_cd: selectedSection === 'all' ? null : selectedSection || '1',
         fdt: fromDate,
         tdt: toDate,
       };
@@ -471,13 +475,19 @@ export default function MISAttendanceReportsPage() {
             setSubjects(subList);
           }
 
+          const activeSubjects =
+            selectedSubjectId !== 'all'
+              ? subList.filter((s) => s.id === selectedSubjectId || s.code === selectedSubjectId)
+              : subList;
+          const effectiveSubList = activeSubjects.length > 0 ? activeSubjects : subList;
+
           const rawStudents = json.data;
           const matrixStudents = rawStudents.map((stud: any) => {
             const attRecord: Record<string, any> = {};
             let totalPresent = 0;
             let totalConducted = 0;
 
-            subList.forEach((sub) => {
+            effectiveSubList.forEach((sub) => {
               const val = stud[sub.name] || stud[sub.code];
               if (val && typeof val === 'string') {
                 const match = val.match(/(\d+)\/(\d+)\s*\(([\d.]+)%\)/);
@@ -501,8 +511,10 @@ export default function MISAttendanceReportsPage() {
             });
 
             const overallPct = totalConducted > 0
-              ? parseFloat(((totalPresent / totalConducted) * 100).toFixed(1))
-              : parseFloat(String(stud.TotalPresentPercentage || '0').replace('%', ''));
+              ? parseFloat(((totalPresent / totalConducted) * 100).toFixed(2))
+              : selectedSubjectId !== 'all'
+                ? 0
+                : parseFloat(String(stud.TotalPresentPercentage || '0').replace('%', '')) || 0;
 
             return {
               student_id: String(stud.stud_reg_no || stud.stud_roll_no || Math.random()),
@@ -518,7 +530,7 @@ export default function MISAttendanceReportsPage() {
 
           // Set Matrix Report
           setMatrixReport({
-            subjects: subList,
+            subjects: effectiveSubList,
             students: matrixStudents,
           });
 
@@ -526,32 +538,23 @@ export default function MISAttendanceReportsPage() {
           const rosterStudents: StudentReportRow[] = rawStudents.map((stud: any) => {
             let pCount = 0;
             let tCount = 0;
-            if (selectedSubjectId !== 'all') {
-              const subObj = subList.find((s) => s.id === selectedSubjectId || s.code === selectedSubjectId);
-              const val = subObj ? stud[subObj.name] : null;
+
+            effectiveSubList.forEach((sub) => {
+              const val = stud[sub.name] || stud[sub.code];
               if (val && typeof val === 'string') {
-                const match = val.match(/(\d+)\/(\d+)\s*\(([\d.]+)%\)/);
+                const match = val.match(/(\d+)\/(\d+)/);
                 if (match) {
-                  pCount = parseInt(match[1], 10);
-                  tCount = parseInt(match[2], 10);
+                  pCount += parseInt(match[1], 10);
+                  tCount += parseInt(match[2], 10);
                 }
               }
-            } else {
-              subList.forEach((sub) => {
-                const val = stud[sub.name];
-                if (val && typeof val === 'string') {
-                  const match = val.match(/(\d+)\/(\d+)/);
-                  if (match) {
-                    pCount += parseInt(match[1], 10);
-                    tCount += parseInt(match[2], 10);
-                  }
-                }
-              });
-            }
+            });
 
             const pct = tCount > 0
-              ? ((pCount / tCount) * 100).toFixed(1)
-              : String(stud.TotalPresentPercentage || '0').replace('%', '');
+              ? ((pCount / tCount) * 100).toFixed(2)
+              : selectedSubjectId !== 'all'
+                ? '0.00'
+                : String(stud.TotalPresentPercentage || '0').replace('%', '');
 
             return {
               student_id: String(stud.stud_reg_no || stud.stud_roll_no || Math.random()),
@@ -574,11 +577,14 @@ export default function MISAttendanceReportsPage() {
       // 2. PostgreSQL Fallback
       if (selectedBatch) {
         let mUrl = `${API_BASE}/attendance/batches/${selectedBatch}/matrix-report?tenant=${slug}&includeMerged=${includeMerged}`;
+        if (selectedSection && selectedSection !== 'all') mUrl += `&section=${encodeURIComponent(selectedSection)}`;
+        if (selectedSubjectId !== 'all') mUrl += `&subjectId=${encodeURIComponent(selectedSubjectId)}`;
         if (fromDate) mUrl += `&fromDate=${fromDate}`;
         if (toDate) mUrl += `&toDate=${toDate}`;
 
         let rUrl = `${API_BASE}/attendance/batches/${selectedBatch}/report?tenant=${slug}`;
-        if (selectedSubjectId !== 'all') rUrl += `&subjectId=${selectedSubjectId}`;
+        if (selectedSection && selectedSection !== 'all') rUrl += `&section=${encodeURIComponent(selectedSection)}`;
+        if (selectedSubjectId !== 'all') rUrl += `&subjectId=${encodeURIComponent(selectedSubjectId)}`;
         if (fromDate) rUrl += `&fromDate=${fromDate}`;
         if (toDate) rUrl += `&toDate=${toDate}`;
 
@@ -590,7 +596,16 @@ export default function MISAttendanceReportsPage() {
         if (mRes && mRes.ok) {
           const json = await mRes.json();
           const extractedData = json.data !== undefined ? json.data : json;
-          setMatrixReport(extractedData || null);
+          if (extractedData && selectedSubjectId !== 'all' && Array.isArray(extractedData.subjects)) {
+            const matchedSubs = extractedData.subjects.filter(
+              (s: any) => String(s.id) === selectedSubjectId || String(s.code) === selectedSubjectId
+            );
+            setMatrixReport(
+              matchedSubs.length > 0 ? { ...extractedData, subjects: matchedSubs } : extractedData
+            );
+          } else {
+            setMatrixReport(extractedData || null);
+          }
         }
 
         if (rRes && rRes.ok) {
@@ -611,26 +626,28 @@ export default function MISAttendanceReportsPage() {
     if (selectedCollege && selectedCourse && selectedBranch && selectedBatch) {
       fetchReport();
     }
-  }, [selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSem, selectedSubjectId, fromDate, toDate]);
+  }, [selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSem, selectedSection, selectedSubjectId, fromDate, toDate]);
 
   // Preset Date Periods
   const applyPreset = (preset: 'month' | 'last30' | 'term') => {
     const today = new Date();
-    const todayStr = today.toISOString().split('T')[0];
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
 
     if (preset === 'month') {
       const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
       const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      setFromDate(firstDay.toISOString().split('T')[0]);
-      setToDate(lastDay.toISOString().split('T')[0]);
+      setFromDate(`${firstDay.getFullYear()}-${pad(firstDay.getMonth() + 1)}-${pad(firstDay.getDate())}`);
+      setToDate(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`);
     } else if (preset === 'last30') {
       const past30 = new Date(today);
       past30.setDate(today.getDate() - 30);
-      setFromDate(past30.toISOString().split('T')[0]);
+      setFromDate(`${past30.getFullYear()}-${pad(past30.getMonth() + 1)}-${pad(past30.getDate())}`);
       setToDate(todayStr);
     } else if (preset === 'term') {
-      setFromDate('2026-07-02');
-      setToDate('2026-08-21');
+      const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+      setFromDate('2026-07-01');
+      setToDate(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`);
     }
   };
 
@@ -902,8 +919,8 @@ export default function MISAttendanceReportsPage() {
               </div>
             </div>
 
-            {/* Cascading Hierarchy 6-Column Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            {/* Cascading Hierarchy 7-Column Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 text-xs">
               {/* 1. College (Locked for non-SuperAdmin) */}
               <div className="space-y-1">
                 <label className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 tracking-wider flex items-center gap-1">
@@ -955,7 +972,10 @@ export default function MISAttendanceReportsPage() {
                 </label>
                 <select
                   value={selectedBranch}
-                  onChange={(e) => setSelectedBranch(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedBranch(e.target.value);
+                    setSelectedSubjectId('all');
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold cursor-pointer truncate focus:ring-2 focus:ring-indigo-500"
                 >
                   {branches.map((br) => (
@@ -973,7 +993,10 @@ export default function MISAttendanceReportsPage() {
                 </label>
                 <select
                   value={selectedBatch}
-                  onChange={(e) => setSelectedBatch(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedBatch(e.target.value);
+                    setSelectedSubjectId('all');
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold cursor-pointer truncate focus:ring-2 focus:ring-indigo-500"
                 >
                   {batches.map((b) => (
@@ -991,7 +1014,10 @@ export default function MISAttendanceReportsPage() {
                 </label>
                 <select
                   value={selectedSem}
-                  onChange={(e) => setSelectedSem(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedSem(e.target.value);
+                    setSelectedSubjectId('all');
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-indigo-600 dark:text-indigo-400 font-bold cursor-pointer focus:ring-2 focus:ring-indigo-500"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
@@ -1002,10 +1028,32 @@ export default function MISAttendanceReportsPage() {
                 </select>
               </div>
 
-              {/* 6. Subject Filter */}
+              {/* 6. Section */}
               <div className="space-y-1">
                 <label className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 tracking-wider flex items-center gap-1">
-                  <span>🌐</span> 6. Subject Filter
+                  <span>🏷️</span> 6. Section
+                </label>
+                <select
+                  value={selectedSection}
+                  onChange={(e) => {
+                    setSelectedSection(e.target.value);
+                    setSelectedSubjectId('all');
+                  }}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold cursor-pointer truncate focus:ring-2 focus:ring-indigo-500"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((sec) => (
+                    <option key={sec} value={String(sec)}>
+                      {formatSectionLabel(String(sec))}
+                    </option>
+                  ))}
+                  <option value="all">All Sections</option>
+                </select>
+              </div>
+
+              {/* 7. Subject Filter */}
+              <div className="space-y-1">
+                <label className="text-[10px] font-extrabold uppercase text-slate-500 dark:text-slate-400 tracking-wider flex items-center gap-1">
+                  <span>🌐</span> 7. Subject Filter
                 </label>
                 <select
                   value={selectedSubjectId}
@@ -1070,16 +1118,16 @@ export default function MISAttendanceReportsPage() {
                   className="w-full px-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white font-bold focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 >
                   <option value="all">All Students (100% Roster)</option>
-                  <option value="shortage">🚨 Shortage List (&lt; 75% Attendance)</option>
-                  <option value="critical">🔴 Critical Shortage (&lt; 70% Attendance)</option>
-                  <option value="eligible">✅ Fully Eligible (≥ 75% Attendance)</option>
+                  <option value="shortage">🚨 Shortage List (&lt; {attendancePolicy.min_theory_pct || 75}% Attendance)</option>
+                  <option value="critical">🔴 Critical Shortage (&lt; {attendancePolicy.condonation_floor_pct || 65}% Attendance)</option>
+                  <option value="eligible">✅ Fully Eligible (≥ {attendancePolicy.min_theory_pct || 75}% Attendance)</option>
                 </select>
               </div>
             </div>
 
             {/* Fetch Action Button Bar */}
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium flex flex-wrap items-center gap-1.5">
                 <span>Filter context:</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200">{selectedCourseName}</span>
                 <span>•</span>
@@ -1088,6 +1136,10 @@ export default function MISAttendanceReportsPage() {
                 <span className="font-bold text-slate-800 dark:text-slate-200">Batch {selectedBatchName}</span>
                 <span>•</span>
                 <span className="font-bold text-indigo-600 dark:text-indigo-400">Semester {selectedSem}</span>
+                <span>•</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {selectedSection === 'all' ? 'All Sections' : formatSectionLabel(selectedSection)}
+                </span>
               </div>
 
               <button
@@ -1112,10 +1164,10 @@ export default function MISAttendanceReportsPage() {
               </h2>
               <div className="grid grid-cols-3 text-[10px] text-slate-700 font-semibold mt-2 pt-1.5 border-t border-slate-300 text-left gap-1">
                 <div><strong>Course &amp; Branch:</strong> {selectedCourseName} ({selectedBranchName})</div>
-                <div><strong>Batch:</strong> Batch {selectedBatchName} (Sem {selectedSem})</div>
+                <div><strong>Batch:</strong> Batch {selectedBatchName} (Sem {selectedSem}, {selectedSection === 'all' ? 'All Sections' : formatSectionLabel(selectedSection)})</div>
                 <div><strong>Duration:</strong> {fromDate} to {toDate}</div>
                 <div><strong>Report Type:</strong> {reportMode === 'roster' ? 'Subject Roster Report' : 'Cumulative Subject Matrix'}</div>
-                <div><strong>Compliance Status:</strong> {thresholdFilter === 'all' ? 'All Students' : thresholdFilter === 'shortage' ? 'Shortage (< 75%)' : thresholdFilter === 'critical' ? 'Critical (< 70%)' : 'Eligible (≥ 75%)'}</div>
+                <div><strong>Compliance Status:</strong> {thresholdFilter === 'all' ? 'All Students' : thresholdFilter === 'shortage' ? `Shortage (< ${attendancePolicy.min_theory_pct || 75}%)` : thresholdFilter === 'critical' ? `Critical (< ${attendancePolicy.condonation_floor_pct || 65}%)` : `Eligible (≥ ${attendancePolicy.min_theory_pct || 75}%)`}</div>
                 <div><strong>Generated On:</strong> {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
               </div>
             </div>
@@ -1213,7 +1265,7 @@ export default function MISAttendanceReportsPage() {
                                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 print:bg-transparent print:text-slate-900'
                                     : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40 print:bg-transparent print:text-slate-900'
                                 }`}>
-                                  {pct.toFixed(1)}%
+                                  {pct.toFixed(2)}%
                                 </span>
                               </td>
                               <td className="p-3.5 text-center">

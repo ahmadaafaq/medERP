@@ -23,6 +23,7 @@ import ChoiceGroupManager from '../../../../components/exam/ChoiceGroupManager';
 import PaperBlueprintModal from '../../../../components/exam/PaperBlueprintModal';
 import PaperLiveScoringPreviewModal from '../../../../components/exam/PaperLiveScoringPreviewModal';
 import PaperVersionDiffModal from '../../../../components/exam/PaperVersionDiffModal';
+import { EXAM_PAPER_MODE_OPTIONS, formatExamPaperModeLabel, normalizeExamPaperMode, inferExamModeFromPaper } from '../../../../lib/exam-formatters';
 import {
   Eye,
   Edit3,
@@ -476,6 +477,7 @@ export default function FacultyAssessmentMasterPage() {
 
   // Tab 2 & 3 States
   const [paperType, setPaperType] = useState<'THEORY' | 'PRACTICAL'>('THEORY');
+  const [paperMode, setPaperMode] = useState<string>('UT');
   const [paperTitle, setPaperTitle] = useState('');
   const [paperCode, setPaperCode] = useState('');
   const [paperDuration, setPaperDuration] = useState<number | ''>('');
@@ -873,6 +875,7 @@ export default function FacultyAssessmentMasterPage() {
     const paperCount = createdPapersList.length + 1;
     setPaperTitle(`${subName} Examination ${currentYear}`);
     setPaperCode(`${subCode}-${currentYear}-T${paperCount}`);
+    setPaperMode('UT');
     setPaperDuration(60);
     setPaperTotalMarks('');
     setPaperSet('Set A');
@@ -911,6 +914,11 @@ export default function FacultyAssessmentMasterPage() {
     }
     setEditingPaperId(paper.id);
     setPaperType((paper.type || 'THEORY').toUpperCase() === 'PRACTICAL' ? 'PRACTICAL' : 'THEORY');
+    setPaperMode(
+      normalizeExamPaperMode(paper.exam_mode || paper.examMode) ||
+      inferExamModeFromPaper(paper.name, paper.code, paper.type) ||
+      'UT',
+    );
     setPaperTitle(paper.name || '');
     setPaperCode(paper.code || '');
     setPaperDuration(paper.duration_minutes ?? paper.duration_mins ?? '');
@@ -2222,6 +2230,7 @@ export default function FacultyAssessmentMasterPage() {
           status: p.is_active ? 'Published' : (p.status || 'Ready for Publishing'),
           subject_name: p.subject_name || '',
           paper_set: p.paper_set || p.paperSet || 'Set A',
+          exam_mode: p.exam_mode || p.examMode || '',
           target_sections: p.target_sections || p.targetSections || ['All'],
           sections: p.sections || [],
         }));
@@ -2586,6 +2595,8 @@ export default function FacultyAssessmentMasterPage() {
         id: editingPaperId || undefined,
         code: paperCode,
         name: paperTitle,
+        examMode: paperMode || 'UT',
+        exam_mode: paperMode || 'UT',
         paperSet: paperSet,
         paper_set: paperSet,
         targetSections: targetSections,
@@ -3542,6 +3553,11 @@ export default function FacultyAssessmentMasterPage() {
                                   <FileText className="w-3 h-3" />
                                   <span>{paper.paper_set || 'Set A'}</span>
                                 </span>
+                                {(paper.exam_mode || paper.examMode) && (
+                                  <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-[#FFF4EC] dark:bg-orange-950/40 text-[#F36C21] dark:text-orange-300 border border-[#F36C21]/30">
+                                    📝 {formatExamPaperModeLabel(paper.exam_mode || paper.examMode)}
+                                  </span>
+                                )}
                                 <span className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-[#E6F9F3] dark:bg-emerald-950/40 text-[#00C48C] dark:text-emerald-300 border border-[#00C48C]/20 flex items-center gap-1">
                                   <Target className="w-3 h-3" />
                                   <span>{Array.isArray(paper.target_sections) ? (paper.target_sections.includes('All') ? 'Common: All Sections' : paper.target_sections.join(', ')) : (paper.target_sections || 'Common: All Sections')}</span>
@@ -3796,6 +3812,7 @@ export default function FacultyAssessmentMasterPage() {
                             code: paperCode || 'DRAFT-PAPER',
                             name: paperTitle || 'Examination Paper',
                             paper_set: paperSet || 'Set A',
+                            exam_mode: paperMode || 'UT',
                             target_sections: targetSections,
                             type: paperType,
                             duration_minutes: Number(paperDuration) || 60,
@@ -3879,8 +3896,8 @@ export default function FacultyAssessmentMasterPage() {
                     </div>
 
                     {/* Paper Header Inputs */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3.5">
-                      <div className="lg:col-span-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
+                      <div className="sm:col-span-2">
                         <label className="block text-xs font-black uppercase text-[#1B1E28] dark:text-white mb-1.5">
                           Exam Paper Title *
                         </label>
@@ -3904,6 +3921,24 @@ export default function FacultyAssessmentMasterPage() {
                           placeholder="e.g. BCS503-2026-T1"
                           className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-700 text-[#1B1E28] dark:text-white font-mono font-black text-xs focus:ring-2 focus:ring-[#5B4BFF] focus:border-[#5B4BFF] outline-none shadow-sm transition-all"
                         />
+                      </div>
+
+                      {/* Paper Mode Selector (for Bulk Marks & Report Mapping) */}
+                      <div>
+                        <label className="block text-xs font-black uppercase text-[#F36C21] dark:text-orange-400 mb-1.5">
+                          Paper Mode *
+                        </label>
+                        <select
+                          value={paperMode}
+                          onChange={(e) => setPaperMode(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-[#F36C21]/50 text-[#1B1E28] dark:text-white font-black text-xs focus:ring-2 focus:ring-[#F36C21] focus:border-[#F36C21] outline-none shadow-sm transition-all"
+                        >
+                          {EXAM_PAPER_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label} ({opt.description})
+                            </option>
+                          ))}
+                        </select>
                       </div>
 
                       {/* Paper Set Selector */}
@@ -5660,6 +5695,11 @@ export default function FacultyAssessmentMasterPage() {
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#FFF4EC] text-[#F36C21] border border-[#F36C21]/30">
                                   📑 {dp.paper_set || dp.paperSet || 'Set A'}
                                 </span>
+                                {(dp.exam_mode || dp.examMode) && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                                    {formatExamPaperModeLabel(dp.exam_mode || dp.examMode)}
+                                  </span>
+                                )}
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-[#EEF2FF] text-[#5B4BFF] border border-[#5B4BFF]/30">
                                   {(() => {
                                     const ts = Array.isArray(dp.target_sections) ? dp.target_sections : (Array.isArray(dp.targetSections) ? dp.targetSections : ['All']);
