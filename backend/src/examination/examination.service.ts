@@ -3991,41 +3991,21 @@ export class ExaminationService {
     const rawSec = String(query.section || query.sec_cd || 'ALL').trim();
     const secCd = rawSec.toUpperCase() === 'ALL' ? 'ALL' : rawSec;
 
-    // 1. Resolve Branch / Department
-    let deptId = '';
-    let deptName = '';
-    let branchCd = rawBranch;
-    if (rawBranch && rawBranch !== 'ALL') {
-      const deptRows = await ds
-        .query(
-          `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
-          [rawBranch],
-        )
-        .catch(() => []);
-      if (deptRows[0]) {
-        deptId = deptRows[0].id;
-        deptName = deptRows[0].name || '';
-        branchCd = deptRows[0].branch_cd || deptRows[0].code || rawBranch;
-      }
-    }
+    // 1. Resolve Branch / Department (course-scoped so shared branch_cd e.g. '1' never mixes courses)
+    const { deptId, deptName, branchCd } = await this.resolveCourseScopedDepartment(
+      ds,
+      schema,
+      rawBranch,
+      courseCd,
+    );
 
-    // 2. Resolve Batch
-    let batchUuid = '';
-    let batchCd = rawBatch;
-    let batchYear = '';
-    if (rawBatch && rawBatch !== 'ALL') {
-      const bRows = await ds
-        .query(
-          `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
-          [rawBatch],
-        )
-        .catch(() => []);
-      if (bRows[0]) {
-        batchUuid = bRows[0].id;
-        batchCd = bRows[0].batch_cd || bRows[0].code || rawBatch;
-        batchYear = String(bRows[0].year || '').trim();
-      }
-    }
+    // 2. Resolve Batch (course-scoped so shared batch_cd e.g. '16' resolves to the matching course)
+    const { batchUuid, batchCd, batchYear } = await this.resolveCourseScopedBatch(
+      ds,
+      schema,
+      rawBatch,
+      courseCd,
+    );
 
     // 3. Resolve Section UUID
     let sectionUuid = '';
@@ -4039,14 +4019,14 @@ export class ExaminationService {
       if (secRows[0]) sectionUuid = secRows[0].id;
     }
 
-    // 4. Fetch Subjects from Subject Master (including type & batch_cd for Theory/Practical categorization)
+    // 4. Fetch Subjects from Subject Master (including type, batch_cd & sem_cd for Theory/Practical categorization)
     const allSubjects = await ds
       .query(
-        `SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+        `SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, sem_cd, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
       )
       .catch(() =>
         ds
-          .query(`SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
+          .query(`SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
           .catch(() =>
             ds
               .query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`)
@@ -4066,13 +4046,16 @@ export class ExaminationService {
       const sCrs = String(s.course_cd || '').trim().toLowerCase();
       const sBr = String(s.branch_cd || '').trim().toLowerCase();
       const sDept = String(s.department_id || '').trim().toLowerCase();
-      const sSem = String(s.semester || '').replace(/\D/g, '').trim();
+      const sSem = String(s.sem_cd || s.semester || '').replace(/\D/g, '').trim();
 
-      if (courseCd && courseCd !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) return false;
-      if (branchCd && branchCd !== 'ALL') {
+      if (courseCd && courseCd.toUpperCase() !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) return false;
+      if (branchCd && branchCd.toUpperCase() !== 'ALL') {
         const brLow = branchCd.toLowerCase();
+        const rawBrLow = String(rawBranch || '').trim().toLowerCase();
         const deptLow = deptId.toLowerCase();
-        if (sBr && sBr !== brLow && sBr !== courseCd.toLowerCase() && (!deptLow || sDept !== deptLow)) return false;
+        const brMatches = Boolean(sBr && (sBr === brLow || (rawBrLow && sBr === rawBrLow)));
+        const deptMatches = Boolean(deptLow && sDept && sDept === deptLow);
+        if ((sBr || sDept) && !brMatches && !deptMatches) return false;
       }
       if (semCd) {
         if (sSem && sSem !== semCd) return false;
@@ -4531,6 +4514,112 @@ export class ExaminationService {
     return { buffer, filename };
   }
 
+  /**
+   * Resolve department/branch UUID, code, and name prioritized by course_cd so shared codes
+   * (e.g. branch_cd='1' across B.Tech CSE and M.Pharm) do not resolve across courses.
+   */
+  private async resolveCourseScopedDepartment(
+    ds: ReturnType<TenantSchemaService['getDataSource']>,
+    schema: string,
+    rawBranch: string,
+    courseCd: string,
+  ): Promise<{ deptId: string; deptName: string; branchCd: string }> {
+    const branchInput = String(rawBranch || '').trim();
+    if (!branchInput || branchInput.toUpperCase() === 'ALL') {
+      return { deptId: '', deptName: '', branchCd: branchInput };
+    }
+    const courseKey = courseCd && courseCd.toUpperCase() !== 'ALL' ? courseCd.trim() : '';
+    const deptRows = await ds
+      .query(
+        `SELECT id, code, branch_cd, name
+         FROM "${schema}".departments
+         WHERE id::text = $1
+            OR LOWER(code) = LOWER($1)
+            OR LOWER(COALESCE(branch_cd, '')) = LOWER($1)
+            OR LOWER(REGEXP_REPLACE(TRIM(COALESCE(name, '')), '^\\((.+)\\)$', '\\1')) = LOWER(REGEXP_REPLACE(TRIM($1), '^\\((.+)\\)$', '\\1'))
+         ORDER BY
+           CASE WHEN $2 <> '' AND LOWER(COALESCE(course_cd, '')) = LOWER($2) THEN 0 ELSE 1 END,
+           CASE WHEN id::text = $1 THEN 0 WHEN LOWER(COALESCE(branch_cd, '')) = LOWER($1) THEN 1 ELSE 2 END
+         LIMIT 1`,
+        [branchInput, courseKey],
+      )
+      .catch(() =>
+        ds
+          .query(
+            `SELECT id, code, NULL::text AS branch_cd, name
+             FROM "${schema}".departments
+             WHERE id::text = $1
+                OR LOWER(code) = LOWER($1)
+                OR LOWER(REGEXP_REPLACE(TRIM(COALESCE(name, '')), '^\\((.+)\\)$', '\\1')) = LOWER(REGEXP_REPLACE(TRIM($1), '^\\((.+)\\)$', '\\1'))
+             LIMIT 1`,
+            [branchInput],
+          )
+          .catch(() => []),
+      );
+    const row = deptRows[0];
+    return {
+      deptId: row?.id || '',
+      deptName: row?.name || '',
+      branchCd: row?.branch_cd || row?.code || branchInput,
+    };
+  }
+
+  /**
+   * Resolve batch UUID, code, and year prioritized by course_cd so shared batch codes
+   * (e.g. batch_cd='16' across multiple courses/years) resolve to the requested course.
+   */
+  private async resolveCourseScopedBatch(
+    ds: ReturnType<TenantSchemaService['getDataSource']>,
+    schema: string,
+    rawBatch: string,
+    courseCd: string,
+  ): Promise<{ batchUuid: string; batchCd: string; batchYear: string }> {
+    const batchInput = String(rawBatch || '').trim();
+    if (!batchInput || batchInput.toUpperCase() === 'ALL') {
+      return { batchUuid: '', batchCd: batchInput, batchYear: '' };
+    }
+    const courseKey = courseCd && courseCd.toUpperCase() !== 'ALL' ? courseCd.trim() : '';
+    const batchRows = await ds
+      .query(
+        `SELECT id, code, batch_cd, year
+         FROM "${schema}".batches
+         WHERE id::text = $1
+            OR LOWER(code) = LOWER($1)
+            OR LOWER(COALESCE(batch_cd, '')) = LOWER($1)
+            OR year::text = $1
+         ORDER BY
+           CASE WHEN $2 <> '' AND LOWER(COALESCE(course_cd, '')) = LOWER($2) THEN 0 ELSE 1 END,
+           CASE WHEN id::text = $1 THEN 0 WHEN LOWER(COALESCE(batch_cd, '')) = LOWER($1) THEN 1 ELSE 2 END
+         LIMIT 1`,
+        [batchInput, courseKey],
+      )
+      .catch(() =>
+        ds
+          .query(
+            `SELECT id, code, code AS batch_cd, year
+             FROM "${schema}".batches
+             WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR year::text = $1
+             ORDER BY CASE WHEN $2 <> '' AND LOWER(COALESCE(course_cd, '')) = LOWER($2) THEN 0 ELSE 1 END
+             LIMIT 1`,
+            [batchInput, courseKey],
+          )
+          .catch(() =>
+            ds
+              .query(
+                `SELECT id, code, code AS batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR year::text = $1 LIMIT 1`,
+                [batchInput],
+              )
+              .catch(() => []),
+          ),
+      );
+    const row = batchRows[0];
+    return {
+      batchUuid: row?.id || '',
+      batchCd: row?.batch_cd || row?.code || batchInput,
+      batchYear: String(row?.year || '').trim(),
+    };
+  }
+
   async uploadExcelMarks(tenantSlug: string, body: any, user?: any) {
     const slug = this.tenantSchemaService.resolveTenantSlug(tenantSlug);
     const schema = `tenant_${slug}`;
@@ -4583,10 +4672,16 @@ export class ExaminationService {
     const secCd = String(sampleRow[cols.secCol] || body.section || 'ALL').trim() || 'ALL';
 
     const ds = this.tenantSchemaService.getDataSource();
-    const [allSubjects, allStudents, deptRows, batchRows] = await Promise.all([
+    const [allSubjects, allStudents, deptRes, batchRes] = await Promise.all([
       ds
-        .query(`SELECT id, code, name, sub_addinfo FROM "${schema}".subjects`)
-        .catch(() => ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
+        .query(
+          `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, sem_cd, semester FROM "${schema}".subjects`,
+        )
+        .catch(() =>
+          ds
+            .query(`SELECT id, code, name, department_id FROM "${schema}".subjects`)
+            .catch(() => ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
+        ),
       ds
         .query(
           `SELECT DISTINCT ON (s.id)
@@ -4607,32 +4702,19 @@ export class ExaminationService {
         .catch(() =>
           ds.query(`SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, admission_year FROM "${schema}".students`).catch(() => []),
         ),
-      rawBranchCd && rawBranchCd.toUpperCase() !== 'ALL'
-        ? ds
-          .query(
-            `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
-            [rawBranchCd],
-          )
-          .catch(() => [])
-        : Promise.resolve([]),
-      rawBatchCd && rawBatchCd.toUpperCase() !== 'ALL'
-        ? ds
-          .query(
-            `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
-            [rawBatchCd],
-          )
-          .catch(() => [])
-        : Promise.resolve([]),
+      this.resolveCourseScopedDepartment(ds, schema, rawBranchCd, courseCd),
+      this.resolveCourseScopedBatch(ds, schema, rawBatchCd, courseCd),
     ]);
 
-    const branchCd = deptRows[0]?.branch_cd || deptRows[0]?.code || rawBranchCd;
-    const deptId = deptRows[0]?.id || '';
-    const deptName = deptRows[0]?.name || '';
-    const batchCd = batchRows[0]?.batch_cd || batchRows[0]?.code || rawBatchCd;
-    const batchUuid = batchRows[0]?.id || '';
-    const batchYear = String(batchRows[0]?.year || '').trim();
+    const { branchCd, deptId, deptName } = deptRes;
+    const { batchCd, batchUuid, batchYear } = batchRes;
 
-    const subjectByCode = buildSubjectLookupMap(allSubjects);
+    const subjectByCode = buildSubjectLookupMap(allSubjects, {
+      courseCd,
+      branchCd,
+      deptId,
+      semCd,
+    });
 
     const studentResolver = createCohortStudentResolver(allStudents, {
       courseCd,

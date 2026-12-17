@@ -592,6 +592,16 @@ export class SrmsController {
     return this.operationsService.getLectureStatus(verifiedSlug, user, body);
   }
 
+  @Get('attendance-date-range')
+  @Roles(...ALL_ROLES)
+  getAttendanceDateRange(
+    @TenantSlug() verifiedSlug: string,
+    @CurrentUser() user: JwtPayload,
+    @Query() query: Record<string, any>,
+  ) {
+    return this.operationsService.getAttendanceDateRange(verifiedSlug, user, query);
+  }
+
   @Get('student-attendance')
   @Roles(...ALL_ROLES)
   getStudentAttendance(

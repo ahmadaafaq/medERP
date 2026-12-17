@@ -5,7 +5,7 @@ import {
 import type { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { AttendanceService } from './attendance.service';
-import { CreateSessionDto, UpdateRecordDto, AttendanceQueryDto } from './dto/attendance.dto';
+import { CreateSessionDto, UpdateRecordDto, AttendanceQueryDto, BulkAttendanceScopeDto } from './dto/attendance.dto';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -234,8 +234,17 @@ export class AttendanceController {
     @Query('subjectId') subjectId?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
+    @Query('courseCd') courseCd?: string,
+    @Query('branchCd') branchCd?: string,
+    @Query('semCd') semCd?: string,
+    @Query('section') section?: string,
   ) {
-    return this.attendanceService.getBatchAttendanceReport(tenantSlug, batchId, subjectId, fromDate, toDate);
+    return this.attendanceService.getBatchAttendanceReport(tenantSlug, batchId, subjectId, fromDate, toDate, {
+      courseCd,
+      branchCd,
+      semCd,
+      section,
+    });
   }
 
   // ─── Batch Multi-Subject Matrix Report ─────────────────────────────────────
@@ -247,8 +256,17 @@ export class AttendanceController {
     @Param('batchId') batchId: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
+    @Query('courseCd') courseCd?: string,
+    @Query('branchCd') branchCd?: string,
+    @Query('semCd') semCd?: string,
+    @Query('section') section?: string,
   ) {
-    return this.attendanceService.getBatchMatrixReport(tenantSlug, batchId, fromDate, toDate);
+    return this.attendanceService.getBatchMatrixReport(tenantSlug, batchId, fromDate, toDate, {
+      courseCd,
+      branchCd,
+      semCd,
+      section,
+    });
   }
 
   // ─── SRMS Portal Proxy Routes ──────────────────────────────────────────────
@@ -335,5 +353,32 @@ export class AttendanceController {
   ) {
     const slug = body?.tenant || tenantSlug;
     return this.attendanceService.uploadExcelAttendance(slug, body, user);
+  }
+
+  // ─── ADMIN ONLY: Duration & Hierarchy-Scoped Attendance Removal ──────────
+  @Get('bulk-remove-preview')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'ADMIN ONLY: Preview matching sessions and records for College -> Course -> Branch -> Batch -> Semester -> Section & Duration',
+  })
+  async previewBulkAttendanceRemoval(
+    @TenantSlug() tenantSlug: string,
+    @Query() query: BulkAttendanceScopeDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.attendanceService.getBulkAttendanceRemovePreview(tenantSlug, query, user);
+  }
+
+  @Post('bulk-remove')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
+  @ApiOperation({
+    summary: 'ADMIN ONLY: Remove mistakenly uploaded/marked attendance for a particular college, hierarchy, and date duration',
+  })
+  async removeBulkAttendance(
+    @TenantSlug() tenantSlug: string,
+    @Body() body: BulkAttendanceScopeDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.attendanceService.removeBulkAttendance(tenantSlug, body, user);
   }
 }

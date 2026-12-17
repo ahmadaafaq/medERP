@@ -269,19 +269,68 @@ export function formatSubjectHeaderLabel(name: any, subAddInfo?: any, code?: any
 
 /**
  * Builds a lookup map of subjects keyed primarily by `code`/`id`, then by distinct
- * `sub_addinfo` without overwriting primary code entries.
+ * `sub_addinfo`, prioritizing subjects matching the requested course, branch, and semester
+ * so shared paper codes across branches (e.g. BAS102 in CSE/IT/ME/EN) never collide.
  */
-export function buildSubjectLookupMap(allSubjects: any[]): Map<string, any> {
+export function buildSubjectLookupMap(
+  allSubjects: any[],
+  scope?: { courseCd?: string; branchCd?: string; deptId?: string; semCd?: string },
+): Map<string, any> {
   const subjectByCode = new Map<string, any>();
-  for (const s of allSubjects || []) {
-    if (s.code) subjectByCode.set(String(s.code).trim().toUpperCase(), s);
-    if (s.id) subjectByCode.set(String(s.id).trim().toUpperCase(), s);
+  const crsLow = String(scope?.courseCd || '').trim().toLowerCase();
+  const brLow = String(scope?.branchCd || '').trim().toLowerCase();
+  const deptLow = String(scope?.deptId || '').trim().toLowerCase();
+  const semDigits = String(scope?.semCd || '').replace(/\D/g, '').trim();
+
+  const scoreSubject = (s: any): number => {
+    if (!scope) return 0;
+    const sCrs = String(s.course_cd || '').trim().toLowerCase();
+    const sBr = String(s.branch_cd || '').trim().toLowerCase();
+    const sDept = String(s.department_id || '').trim().toLowerCase();
+    const sSem = String(s.sem_cd || s.semester || '').replace(/\D/g, '').trim();
+
+    let score = 0;
+    if (crsLow && crsLow !== 'all') {
+      if (sCrs === crsLow) score += 4;
+      else if (sCrs) score -= 4;
+    }
+    if (brLow && brLow !== 'all') {
+      const brMatched = sBr === brLow || (deptLow && sDept === deptLow);
+      if (brMatched) score += 8;
+      else if (sBr || sDept) score -= 8;
+    }
+    if (semDigits) {
+      if (sSem === semDigits) score += 2;
+      else if (sSem) score -= 2;
+    }
+    return score;
+  };
+
+  const orderedSubjects = scope
+    ? [...(allSubjects || [])].sort((a, b) => scoreSubject(b) - scoreSubject(a))
+    : allSubjects || [];
+
+  for (const s of orderedSubjects) {
+    if (s.code) {
+      const k = String(s.code).trim().toUpperCase();
+      if (!subjectByCode.has(k)) subjectByCode.set(k, s);
+    }
+    if (s.id) {
+      const k = String(s.id).trim().toUpperCase();
+      if (!subjectByCode.has(k)) subjectByCode.set(k, s);
+    }
   }
-  for (const s of allSubjects || []) {
+  for (const s of orderedSubjects) {
     const addInfo = cleanSubjectAddInfo(s.sub_addinfo, s.code);
     if (addInfo) {
       const key = addInfo.toUpperCase();
       if (!subjectByCode.has(key)) subjectByCode.set(key, s);
+    }
+  }
+  for (const s of orderedSubjects) {
+    if (s.name) {
+      const key = String(s.name).trim().toUpperCase();
+      if (key && !subjectByCode.has(key)) subjectByCode.set(key, s);
     }
   }
   return subjectByCode;

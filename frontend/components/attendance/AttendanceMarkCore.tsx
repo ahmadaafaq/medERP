@@ -7,6 +7,7 @@ import FacultyAcademicCascadingDropdown, {
   AcademicCascadingState,
 } from '@/components/faculty/FacultyAcademicCascadingDropdown';
 import AttendanceExcelModal from './AttendanceExcelModal';
+import AttendanceRemoveModal from './AttendanceRemoveModal';
 import { formatSubjectHeaderLabel } from '@/lib/subject-label';
 
 interface DropdownItem {
@@ -76,6 +77,7 @@ const DAYS_OF_WEEK = [
 
 export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string }) {
   const [showExcelModal, setShowExcelModal] = useState(false);
+  const [showRemoveModal, setShowRemoveModal] = useState(false);
   // Cascading Academic States
   const [collegesList, setCollegesList] = useState<DropdownItem[]>([]);
   const [coursesList, setCoursesList] = useState<DropdownItem[]>([]);
@@ -151,6 +153,10 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
   const [facultyEmpId, setFacultyEmpId] = useState<string>('');
   const [facultyName, setFacultyName] = useState<string>('');
   const [alert, setAlert] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  const isAdminRole =
+    ['ADMIN', 'COLLEGE_ADMIN', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase().trim()) &&
+    ['ADMIN', 'COLLEGE_ADMIN', 'SUPER_ADMIN'].includes(String(userRole || '').toUpperCase().trim());
 
   const showAlert = (type: 'success' | 'error' | 'info', text: string) => {
     setAlert({ type, text });
@@ -1296,7 +1302,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <button
                 type="button"
                 onClick={() => setShowExcelModal(true)}
@@ -1305,6 +1311,17 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                 <span>📊</span>
                 <span>Excel Attendance</span>
               </button>
+              {isAdminRole && (
+                <button
+                  type="button"
+                  onClick={() => setShowRemoveModal(true)}
+                  className="px-4 py-2 rounded-xl bg-[#F04438] hover:bg-[#d92d20] text-white text-xs font-extrabold shadow-md shadow-rose-500/20 flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Admin Only: Clear mistakenly uploaded or marked attendance for a particular college, semester & duration"
+                >
+                  <span>🗑️</span>
+                  <span>Remove Attendance</span>
+                </button>
+              )}
               <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-[#00C48C] animate-pulse"></span>
                 <span>{tenantSlug.toUpperCase()}</span>
@@ -1321,6 +1338,31 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                 });
               }}
             />
+
+            {isAdminRole && (
+              <AttendanceRemoveModal
+                isOpen={showRemoveModal}
+                onClose={() => setShowRemoveModal(false)}
+                initialCourse={selectedCourse}
+                initialBranch={selectedBranch}
+                initialBatch={selectedBatch}
+                initialSemester={selectedSem}
+                initialSection={selectedSection}
+                initialFromDate={fromDate}
+                initialToDate={toDate}
+                onRemoveSuccess={(sum) => {
+                  setAlert({
+                    type: 'success',
+                    text:
+                      sum?.message ||
+                      `Removed ${sum?.deletedSessions || 0} attendance session(s) and ${sum?.deletedRecords || 0} record(s).`,
+                  });
+                  if (slots.length > 0 && selectedCourse && selectedBranch && selectedBatch) {
+                    handleGetScheduled();
+                  }
+                }}
+              />
+            )}
           </div>
 
           {/* ─── SECTION 1: ACADEMIC HIERARCHY SELECTOR & GET SCHEDULED ───── */}

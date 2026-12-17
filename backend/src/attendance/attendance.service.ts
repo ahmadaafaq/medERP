@@ -5,7 +5,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import {
-  CreateSessionDto, UpdateRecordDto, AttendanceQueryDto,
+  CreateSessionDto, UpdateRecordDto, AttendanceQueryDto, BulkAttendanceScopeDto,
 } from './dto/attendance.dto';
 import { PaginationDto, paginate } from '../common/dto/pagination.dto';
 import { UserRole } from '../common/enums/role.enum';
@@ -1140,6 +1140,90 @@ export class AttendanceService {
     );
   }
 
+  private async resolveCourseScopedDepartment(
+    schema: string,
+    rawBranch: string,
+    courseCd?: string,
+  ): Promise<{ id: string; code: string; branch_cd: string; name: string } | null> {
+    const clean = String(rawBranch || '').trim();
+    if (!clean || clean.toUpperCase() === 'ALL') return null;
+    const cleanCrs = String(courseCd || '').trim();
+    const rows = await this.ds
+      .query(
+        `SELECT id, code, branch_cd, name, course_cd
+         FROM "${schema}".departments
+         WHERE id::text = $1
+            OR LOWER(COALESCE(code::text, '')) = LOWER($1)
+            OR LOWER(COALESCE(branch_cd::text, '')) = LOWER($1)
+            OR LOWER(REGEXP_REPLACE(TRIM(COALESCE(name, '')), '[()]', '', 'g')) = LOWER(REGEXP_REPLACE(TRIM($1), '[()]', '', 'g'))
+         ORDER BY
+           CASE WHEN $2 <> '' AND COALESCE(course_cd::text, '') = $2 THEN 0 WHEN COALESCE(course_cd::text, '') = '' THEN 1 ELSE 2 END,
+           CASE WHEN COALESCE(branch_cd::text, '') ~ '^[0-9]+$' THEN 0 ELSE 1 END,
+           id::text ASC
+         LIMIT 1`,
+        [clean, cleanCrs],
+      )
+      .catch(() => []);
+    return rows[0] || null;
+  }
+
+  private async resolveCourseScopedBatch(
+    schema: string,
+    rawBatch: string,
+    courseCd?: string,
+  ): Promise<{ id: string; code: string; batch_cd: string; year: any; course_cd?: string } | null> {
+    const clean = String(rawBatch || '').trim();
+    if (!clean || clean.toUpperCase() === 'ALL') return null;
+    const cleanCrs = String(courseCd || '').trim();
+    const rows = await this.ds
+      .query(
+        `SELECT id, code, batch_cd, year, course_cd
+         FROM "${schema}".batches
+         WHERE id::text = $1
+            OR LOWER(COALESCE(code::text, '')) = LOWER($1)
+            OR LOWER(COALESCE(batch_cd::text, '')) = LOWER($1)
+            OR year::text = $1
+         ORDER BY
+           CASE WHEN $2 <> '' AND COALESCE(course_cd::text, '') = $2 THEN 0 WHEN COALESCE(course_cd::text, '') = '' THEN 1 ELSE 2 END,
+           id::text ASC
+         LIMIT 1`,
+        [clean, cleanCrs],
+      )
+      .catch(() => []);
+    return rows[0] || null;
+  }
+
+  private async resolveBatchAndBranchContext(
+    schema: string,
+    batchId: string,
+    branchFilterRaw?: string,
+    courseFilter?: string,
+  ) {
+    const crs = String(courseFilter || '').trim();
+    const rawBr = String(branchFilterRaw || '').trim();
+    const resolvedBatch = await this.resolveCourseScopedBatch(schema, batchId, crs);
+    const batchUuid = resolvedBatch?.id || batchId;
+    const batchCode = resolvedBatch?.batch_cd || resolvedBatch?.code || batchId;
+    const batchTargets = Array.from(
+      new Set([batchId, batchUuid, batchCode, resolvedBatch?.year].filter(Boolean).map((v) => String(v).trim())),
+    );
+    const resolvedDept = await this.resolveCourseScopedDepartment(schema, rawBr, crs);
+    const branchTokens = Array.from(
+      new Set(
+        [
+          rawBr,
+          resolvedDept?.id,
+          resolvedDept?.code,
+          resolvedDept?.branch_cd,
+          resolvedDept?.name ? String(resolvedDept.name).replace(/[()]/g, '').trim() : '',
+        ]
+          .filter((v) => v && String(v).toUpperCase() !== 'ALL')
+          .map((v) => String(v).trim().toLowerCase()),
+      ),
+    );
+    return { courseFilter: crs, batchUuid, batchCode, batchTargets, branchTokens };
+  }
+
   // ─── Batch-wise attendance report ─────────────────────────────────────────
   async getBatchAttendanceReport(
     tenantSlug: string,
@@ -1147,40 +1231,44 @@ export class AttendanceService {
     subjectId?: string,
     fromDate?: string,
     toDate?: string,
+    opts?: { courseCd?: string; branchCd?: string; semCd?: string; section?: string },
   ) {
     const schema = this.getSchema(tenantSlug);
-
-    let batchUuid = batchId;
-    let batchCode = batchId;
-    try {
-      const bRows = await this.ds.query(
-        `SELECT id, code FROM "${schema}".batches WHERE id::text = $1 OR code ILIKE $1 LIMIT 1`,
-        [batchId],
-      );
-      if (bRows.length) {
-        batchUuid = bRows[0].id;
-        batchCode = bRows[0].code;
-      }
-    } catch (e) { }
+    const semFilter = String(opts?.semCd || '').replace(/\D/g, '').trim();
+    const secFilter = this.normSecCode(opts?.section || '');
+    const { courseFilter, batchUuid, batchCode, batchTargets, branchTokens } =
+      await this.resolveBatchAndBranchContext(schema, batchId, opts?.branchCd, opts?.courseCd);
 
     const normFromDate = normalizeDateInput(fromDate);
     const normToDate = normalizeDateInput(toDate);
 
-    const sessWhere = [
-      `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR s.batch_id::text IN (SELECT id::text FROM "${schema}".batches WHERE code ILIKE $1::text OR code ILIKE $2::text OR id::text = $1::text))`,
-      `s.is_cancelled = false`,
-      `s.subject_id IS NOT NULL`,
-    ];
+    const batchCond = `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR COALESCE(s.batch_cd::text, '') = $1::text OR COALESCE(s.batch_cd::text, '') = $2::text)`;
+    const sessWhere = [batchCond, `s.is_cancelled = false`, `s.subject_id IS NOT NULL`];
     const sessParams: any[] = [batchUuid, batchCode];
     let pIdx = 3;
 
+    if (courseFilter && courseFilter.toUpperCase() !== 'ALL') {
+      sessWhere.push(`(COALESCE(s.course_cd::text, '') = '' OR s.course_cd::text = $${pIdx++}::text)`);
+      sessParams.push(courseFilter);
+    }
+    if (branchTokens.length > 0) {
+      sessWhere.push(`LOWER(TRIM(COALESCE(s.branch_cd::text, ''))) = ANY($${pIdx++}::text[])`);
+      sessParams.push(branchTokens);
+    }
+    if (semFilter) {
+      sessWhere.push(`COALESCE(s.sem_cd::text, '') = $${pIdx++}::text`);
+      sessParams.push(semFilter);
+    }
+    if (secFilter) {
+      sessWhere.push(`COALESCE(s.section_cd::text, '') = $${pIdx++}::text`);
+      sessParams.push(secFilter);
+    }
     if (normToDate) {
       sessWhere.push(`s.session_date::date <= $${pIdx++}::date`);
       sessParams.push(normToDate);
     } else {
       sessWhere.push(`s.session_date::date <= CURRENT_DATE`);
     }
-
     if (subjectId && subjectId !== 'all') {
       sessWhere.push(`s.subject_id::text = $${pIdx++}::text`);
       sessParams.push(subjectId);
@@ -1198,28 +1286,19 @@ export class AttendanceService {
     );
     const totalConducted = parseInt(totRes[0]?.total_sessions || '0', 10);
 
-    const recWhere = [
-      `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR s.batch_id::text IN (SELECT id::text FROM "${schema}".batches WHERE code ILIKE $1::text OR code ILIKE $2::text OR id::text = $1::text))`,
-      `s.is_cancelled = false`,
-      `s.subject_id IS NOT NULL`,
+    const studConds = [
+      `(st.batch_id::text = ANY($${pIdx}::text[]) OR COALESCE(st.batch_cd::text, '') = ANY($${pIdx}::text[]) OR sa.batch_id::text = ANY($${pIdx}::text[]) OR COALESCE(sa.batch_code::text, '') = ANY($${pIdx}::text[]))`,
     ];
-    const recParams: any[] = [batchUuid, batchCode];
-    pIdx = 3;
-
-    if (normToDate) {
-      recWhere.push(`s.session_date::date <= $${pIdx++}::date`);
-      recParams.push(normToDate);
-    } else {
-      recWhere.push(`s.session_date::date <= CURRENT_DATE`);
+    sessParams.push(batchTargets);
+    pIdx++;
+    if (courseFilter && courseFilter.toUpperCase() !== 'ALL') {
+      studConds.push(`(COALESCE(st.course_cd::text, sa.course_code::text, '') = '' OR COALESCE(st.course_cd::text, sa.course_code::text) = $${pIdx++}::text)`);
+      sessParams.push(courseFilter);
     }
-
-    if (subjectId && subjectId !== 'all') {
-      recWhere.push(`s.subject_id::text = $${pIdx++}::text`);
-      recParams.push(subjectId);
-    }
-    if (normFromDate) {
-      recWhere.push(`s.session_date::date >= $${pIdx++}::date`);
-      recParams.push(normFromDate);
+    if (branchTokens.length > 0) {
+      studConds.push(`(LOWER(TRIM(COALESCE(st.branch_id::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(st.department_id::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(sa.branch_code::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(sa.branch_name::text, ''))) = ANY($${pIdx}::text[]))`);
+      sessParams.push(branchTokens);
+      pIdx++;
     }
 
     const rows = await this.ds.query(
@@ -1233,13 +1312,13 @@ export class AttendanceService {
           COUNT(DISTINCT CASE WHEN ar.status = 'EXCUSED' THEN s.id END)::int AS excused
        FROM "${schema}".students st
        LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
-       LEFT JOIN "${schema}".attendance_sessions s ON ${recWhere.join(' AND ')}
+       LEFT JOIN "${schema}".attendance_sessions s ON ${sessWhere.join(' AND ')}
        LEFT JOIN "${schema}".attendance_records ar ON ar.session_id::text = s.id::text AND ar.student_id::text = st.id::text
        LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
-       WHERE (st.batch_id::text = $1::text OR st.batch_id::text = $2::text OR sa.batch_id::text = $1::text OR sa.batch_id::text = $2::text OR sa.batch_code ILIKE $1::text OR sa.batch_code ILIKE $2::text OR st.batch_id IS NULL)
+       WHERE ${studConds.join(' AND ')}
        GROUP BY st.id, st.registration_no, st.rollno, st.name
        ORDER BY COALESCE(st.registration_no, st.rollno) ASC, st.name ASC`,
-      recParams,
+      sessParams,
     );
 
     return rows.map((r: any) => {
@@ -1270,51 +1349,71 @@ export class AttendanceService {
     batchId: string,
     fromDate?: string,
     toDate?: string,
+    opts?: { courseCd?: string; branchCd?: string; semCd?: string; section?: string },
   ) {
     const schema = this.getSchema(tenantSlug);
-
-    let batchUuid = batchId;
-    let batchCode = batchId;
-    try {
-      const bRows = await this.ds.query(
-        `SELECT id, code FROM "${schema}".batches WHERE id::text = $1 OR code ILIKE $1 LIMIT 1`,
-        [batchId],
-      );
-      if (bRows.length) {
-        batchUuid = bRows[0].id;
-        batchCode = bRows[0].code;
-      }
-    } catch (e) { }
+    const semFilter = String(opts?.semCd || '').replace(/\D/g, '').trim();
+    const secFilter = this.normSecCode(opts?.section || '');
+    const { courseFilter, batchUuid, batchCode, batchTargets, branchTokens } =
+      await this.resolveBatchAndBranchContext(schema, batchId, opts?.branchCd, opts?.courseCd);
 
     const normFromDate = normalizeDateInput(fromDate);
     const normToDate = normalizeDateInput(toDate);
 
     const rawSubjects = await this.ds
-      .query(`SELECT id, name, code, sub_addinfo FROM "${schema}".subjects ORDER BY code ASC`)
+      .query(
+        `SELECT id, name, code, sub_addinfo, course_cd, branch_cd, department_id
+         FROM "${schema}".subjects
+         ORDER BY code ASC`,
+      )
       .catch(() =>
         this.ds.query(`SELECT id, name, code FROM "${schema}".subjects ORDER BY code ASC`),
       );
-    const subjects = (rawSubjects || []).map((s: any) => ({
-      ...s,
-      sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
-    }));
+    const subjects = (rawSubjects || [])
+      .filter((s: any) => {
+        if (courseFilter && courseFilter.toUpperCase() !== 'ALL' && s.course_cd && String(s.course_cd) !== courseFilter) {
+          return false;
+        }
+        if (branchTokens.length > 0 && (s.branch_cd || s.department_id)) {
+          const sBr = String(s.branch_cd || '').trim().toLowerCase();
+          const sDept = String(s.department_id || '').trim().toLowerCase();
+          if (!branchTokens.includes(sBr) && !branchTokens.includes(sDept)) return false;
+        }
+        return true;
+      })
+      .map((s: any) => ({
+        ...s,
+        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+      }));
 
     // 1. Calculate actual conducted timetable sessions per subject up to today (or toDate)
-    const sessWhereClauses = [
-      `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR s.batch_id::text IN (SELECT id::text FROM "${schema}".batches WHERE code ILIKE $1::text OR code ILIKE $2::text OR id::text = $1::text))`,
-      `s.is_cancelled = false`,
-      `s.subject_id IS NOT NULL`,
-    ];
+    const batchCond = `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR COALESCE(s.batch_cd::text, '') = $1::text OR COALESCE(s.batch_cd::text, '') = $2::text)`;
+    const sessWhereClauses = [batchCond, `s.is_cancelled = false`, `s.subject_id IS NOT NULL`];
     const sessParams: any[] = [batchUuid, batchCode];
     let pIdx = 3;
 
+    if (courseFilter && courseFilter.toUpperCase() !== 'ALL') {
+      sessWhereClauses.push(`(COALESCE(s.course_cd::text, '') = '' OR s.course_cd::text = $${pIdx++}::text)`);
+      sessParams.push(courseFilter);
+    }
+    if (branchTokens.length > 0) {
+      sessWhereClauses.push(`LOWER(TRIM(COALESCE(s.branch_cd::text, ''))) = ANY($${pIdx++}::text[])`);
+      sessParams.push(branchTokens);
+    }
+    if (semFilter) {
+      sessWhereClauses.push(`COALESCE(s.sem_cd::text, '') = $${pIdx++}::text`);
+      sessParams.push(semFilter);
+    }
+    if (secFilter) {
+      sessWhereClauses.push(`COALESCE(s.section_cd::text, '') = $${pIdx++}::text`);
+      sessParams.push(secFilter);
+    }
     if (normToDate) {
       sessWhereClauses.push(`s.session_date::date <= $${pIdx++}::date`);
       sessParams.push(normToDate);
     } else {
       sessWhereClauses.push(`s.session_date::date <= CURRENT_DATE`);
     }
-
     if (normFromDate) {
       sessWhereClauses.push(`s.session_date::date >= $${pIdx++}::date`);
       sessParams.push(normFromDate);
@@ -1334,25 +1433,21 @@ export class AttendanceService {
       }
     });
 
-    // 2. Fetch all students in the batch with their present count per subject
-    const recWhereClauses = [
-      `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR s.batch_id::text IN (SELECT id::text FROM "${schema}".batches WHERE code ILIKE $1::text OR code ILIKE $2::text OR id::text = $1::text))`,
-      `s.is_cancelled = false`,
-      `s.subject_id IS NOT NULL`,
+    // 2. Fetch all students in the cohort with their present count per subject
+    const recParams = [...sessParams];
+    const studWhere = [
+      `(st.batch_id::text = ANY($${pIdx}::text[]) OR COALESCE(st.batch_cd::text, '') = ANY($${pIdx}::text[]) OR sa.batch_id::text = ANY($${pIdx}::text[]) OR COALESCE(sa.batch_code::text, '') = ANY($${pIdx}::text[]))`,
     ];
-    const recParams: any[] = [batchUuid, batchCode];
-    pIdx = 3;
-
-    if (normToDate) {
-      recWhereClauses.push(`s.session_date::date <= $${pIdx++}::date`);
-      recParams.push(normToDate);
-    } else {
-      recWhereClauses.push(`s.session_date::date <= CURRENT_DATE`);
+    recParams.push(batchTargets);
+    pIdx++;
+    if (courseFilter && courseFilter.toUpperCase() !== 'ALL') {
+      studWhere.push(`(COALESCE(st.course_cd::text, sa.course_code::text, '') = '' OR COALESCE(st.course_cd::text, sa.course_code::text) = $${pIdx++}::text)`);
+      recParams.push(courseFilter);
     }
-
-    if (normFromDate) {
-      recWhereClauses.push(`s.session_date::date >= $${pIdx++}::date`);
-      recParams.push(normFromDate);
+    if (branchTokens.length > 0) {
+      studWhere.push(`(LOWER(TRIM(COALESCE(st.branch_id::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(st.department_id::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(sa.branch_code::text, ''))) = ANY($${pIdx}::text[]) OR LOWER(TRIM(COALESCE(sa.branch_name::text, ''))) = ANY($${pIdx}::text[]))`);
+      recParams.push(branchTokens);
+      pIdx++;
     }
 
     const rows = await this.ds.query(
@@ -1368,10 +1463,10 @@ export class AttendanceService {
           COUNT(DISTINCT CASE WHEN ar.status = 'EXCUSED' THEN s.id END)::int AS excused
        FROM "${schema}".students st
        LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = st.id::text
-       LEFT JOIN "${schema}".attendance_sessions s ON ${recWhereClauses.join(' AND ')}
+       LEFT JOIN "${schema}".attendance_sessions s ON ${sessWhereClauses.join(' AND ')}
        LEFT JOIN "${schema}".attendance_records ar ON ar.session_id::text = s.id::text AND ar.student_id::text = st.id::text
        LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
-       WHERE (st.batch_id::text = $1::text OR st.batch_id::text = $2::text OR sa.batch_id::text = $1::text OR sa.batch_id::text = $2::text OR sa.batch_code ILIKE $1::text OR sa.batch_code ILIKE $2::text OR st.batch_id IS NULL)
+       WHERE ${studWhere.join(' AND ')}
        GROUP BY st.id, st.registration_no, st.rollno, st.name, s.subject_id, sub.code
        ORDER BY COALESCE(st.registration_no, st.rollno) ASC, st.name ASC`,
       recParams,
@@ -3025,36 +3120,26 @@ export class AttendanceService {
     const semCd = String(query.semester || query.sem_cd || '').replace(/\D/g, '').trim();
     const secCd = this.normSecCode(query.section || query.sec_cd || '');
 
-    // 2. Resolve Branch / Department
+    // 2. Resolve Branch / Department (course-scoped so code '2' resolves to IT rather than SOFTWARE ENGG)
     let deptId = '';
     let deptName = '';
     let branchCd = rawBranch;
-    if (rawBranch && rawBranch !== 'ALL') {
-      const deptRows = await this.ds.query(
-        `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
-        [rawBranch],
-      ).catch(() => []);
-      if (deptRows[0]) {
-        deptId = deptRows[0].id;
-        deptName = deptRows[0].name || '';
-        branchCd = deptRows[0].branch_cd || deptRows[0].code || rawBranch;
-      }
+    const deptRow = await this.resolveCourseScopedDepartment(schema, rawBranch, courseCd);
+    if (deptRow) {
+      deptId = deptRow.id;
+      deptName = deptRow.name || '';
+      branchCd = deptRow.branch_cd || deptRow.code || rawBranch;
     }
 
-    // 3. Resolve Batch
+    // 3. Resolve Batch (course-scoped so batch '16' resolves to B.Tech 2023 rather than B.Pharm 2026)
     let batchUuid = '';
     let batchCd = rawBatch;
     let batchYear = '';
-    if (rawBatch && rawBatch !== 'ALL') {
-      const bRows = await this.ds.query(
-        `SELECT id, code, batch_cd, year FROM "${schema}".batches WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(batch_cd) = LOWER($1) OR year::text = $1 LIMIT 1`,
-        [rawBatch],
-      ).catch(() => []);
-      if (bRows[0]) {
-        batchUuid = bRows[0].id;
-        batchCd = bRows[0].batch_cd || bRows[0].code || rawBatch;
-        batchYear = String(bRows[0].year || '').trim();
-      }
+    const batchRow = await this.resolveCourseScopedBatch(schema, rawBatch, courseCd);
+    if (batchRow) {
+      batchUuid = batchRow.id;
+      batchCd = batchRow.batch_cd || batchRow.code || rawBatch;
+      batchYear = String(batchRow.year || '').trim();
     }
 
     // 4. Resolve Section UUID (if sections table has matching row and not ALL)
@@ -3069,7 +3154,7 @@ export class AttendanceService {
 
     // 5. Fetch Subjects from Subject Master (matching course, branch, semester)
     const allSubjects = await this.ds.query(
-      `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
+      `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, COALESCE(NULLIF(TRIM(semester), ''), sem_cd) AS semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
     ).catch(() =>
       this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() =>
         this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() => []),
@@ -3089,8 +3174,11 @@ export class AttendanceService {
       if (courseCd && courseCd !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) return false;
       if (branchCd && branchCd !== 'ALL') {
         const brLow = branchCd.toLowerCase();
+        const rawBrLow = rawBranch.toLowerCase();
         const deptLow = deptId.toLowerCase();
-        if (sBr && sBr !== brLow && sBr !== courseCd.toLowerCase() && (!deptLow || sDept !== deptLow)) return false;
+        const branchMatched = Boolean(sBr && (sBr === brLow || sBr === rawBrLow));
+        const deptMatched = Boolean(deptLow && sDept === deptLow);
+        if ((sBr || sDept) && !branchMatched && !deptMatched) return false;
       }
       if (semCd) {
         if (sSem && sSem !== semCd) return false;
@@ -3507,10 +3595,10 @@ export class AttendanceService {
     const semCd = String(sampleRow[cols.semCol] || body.semester || '1').replace(/\D/g, '').trim() || '1';
     const secCd = this.normSecCode(sampleRow[cols.secCol] || body.section || '1') || '1';
 
-    // Load master lookups (cohort-scoped student resolution prioritizing registration_no)
-    const [allSubjects, allStudents, allBatches, deptRows] = await Promise.all([
+    // Load master lookups (course/branch-scoped so IT, ME, ECE, etc. never resolve to CSE/B.Pharm/M.Tech records)
+    const [allSubjects, allStudents, resolvedDept, matchedBatch] = await Promise.all([
       this.ds
-        .query(`SELECT id, code, name, sub_addinfo FROM "${schema}".subjects`)
+        .query(`SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, sem_cd, semester FROM "${schema}".subjects`)
         .catch(() => this.ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
       this.ds.query(
         `SELECT DISTINCT ON (s.id)
@@ -3530,30 +3618,21 @@ export class AttendanceService {
       ).catch(() =>
         this.ds.query(`SELECT id, rollno, registration_no, name, course_cd, branch_id, department_id, batch_id, batch_cd, admission_year FROM "${schema}".students`).catch(() => []),
       ),
-      this.ds.query(`SELECT id, code, batch_cd, year FROM "${schema}".batches`).catch(() => []),
-      rawBranchCd && rawBranchCd.toUpperCase() !== 'ALL'
-        ? this.ds.query(
-          `SELECT id, code, branch_cd, name FROM "${schema}".departments WHERE id::text = $1 OR LOWER(code) = LOWER($1) OR LOWER(branch_cd) = LOWER($1) LIMIT 1`,
-          [rawBranchCd],
-        ).catch(() => [])
-        : Promise.resolve([]),
+      this.resolveCourseScopedDepartment(schema, rawBranchCd, courseCd),
+      this.resolveCourseScopedBatch(schema, batchCdRaw, courseCd),
     ]);
 
-    const branchCd = deptRows[0]?.branch_cd || deptRows[0]?.code || rawBranchCd;
-    const deptId = deptRows[0]?.id || '';
-    const deptName = deptRows[0]?.name || '';
+    const branchCd = resolvedDept?.branch_cd || resolvedDept?.code || rawBranchCd;
+    const deptId = resolvedDept?.id || '';
+    const deptName = resolvedDept?.name || '';
 
-    const subjectByCode = buildSubjectLookupMap(allSubjects);
+    const subjectByCode = buildSubjectLookupMap(allSubjects, {
+      courseCd,
+      branchCd,
+      deptId,
+      semCd,
+    });
 
-    const batchByKey = new Map<string, any>();
-    for (const b of allBatches) {
-      if (b.id) batchByKey.set(String(b.id).trim().toLowerCase(), b);
-      if (b.code) batchByKey.set(String(b.code).trim().toLowerCase(), b);
-      if (b.batch_cd) batchByKey.set(String(b.batch_cd).trim().toLowerCase(), b);
-      if (b.year) batchByKey.set(String(b.year).trim().toLowerCase(), b);
-    }
-
-    const matchedBatch = batchByKey.get(batchCdRaw.toLowerCase());
     const batchId = matchedBatch?.id || null;
     const batchCd = matchedBatch?.batch_cd || matchedBatch?.code || batchCdRaw;
     const batchYear = matchedBatch?.year ? String(matchedBatch.year).trim() : '';
@@ -3607,6 +3686,31 @@ export class AttendanceService {
 
     for (const subjCol of subjectCols) {
       let subj = resolveSubjectFromExcelHeader(subjCol.code, subjectByCode);
+      if (!subj) {
+        // Auto-create missing subject (e.g. IT Sem 4-8 or ME Sem 7-8 not yet synced in Subject Master) cleanly under this branch.
+        const lines = String(subjCol.code || '')
+          .split(/[\r\n]+/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const rawCode = lines.length > 1 ? lines[lines.length - 1] : lines[0] || String(subjCol.code).trim();
+        const headerTop = lines.length > 1 ? lines[0] : rawCode;
+        const paperMatch = headerTop.match(/^\(([^)]+)\)(?:\s*-\s*(.+))?$/);
+        const subAddInfo = paperMatch ? paperMatch[1].trim() : null;
+        const subName = (paperMatch?.[2] || headerTop || rawCode).trim();
+        const semLabel = semCd ? `Semester ${semCd}` : null;
+        const created = await this.ds
+          .query(
+            `INSERT INTO "${schema}".subjects (code, name, sub_addinfo, course_cd, branch_cd, sem_cd, semester, department_id, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+             RETURNING id, code, name, sub_addinfo, course_cd, branch_cd`,
+            [rawCode, subName, subAddInfo, courseCd || null, branchCd || null, semCd || null, semLabel, deptId || null],
+          )
+          .catch(() => []);
+        if (created[0]) {
+          subj = created[0];
+          subjectByCode.set(rawCode.toUpperCase(), subj);
+        }
+      }
       if (!subj) continue;
 
       // Determine max LH across rows for this subject
@@ -3794,6 +3898,455 @@ export class AttendanceService {
         unmatchedRegNos,
         unmatchedRollNos: unmatchedRegNos,
       },
+    };
+  }
+
+  // ─── ADMIN ONLY: Particular-College Hierarchy & Duration Attendance Removal ─
+  private async resolveBulkRemovalContext(
+    authenticatedTenantSlug: string,
+    dto: BulkAttendanceScopeDto,
+    user?: { sub?: string; email?: string; role?: UserRole | string; tenantSlug?: string | null },
+  ) {
+    const roleStr = String(user?.role || '').toUpperCase().trim();
+    const isAdmin = roleStr === UserRole.SUPER_ADMIN || roleStr === UserRole.ADMIN || roleStr === 'ADMIN';
+    if (!isAdmin) {
+      throw new ForbiddenException('Only Admin can remove bulk attendance.');
+    }
+
+    const isSuperAdmin = roleStr === UserRole.SUPER_ADMIN;
+    const requestedCollegeRaw = String(dto.collegeSlug || dto.tenant || '').trim();
+    const cleanedRequested = requestedCollegeRaw.toLowerCase().replace(/^tenant_/, '').replace(/^tenant-/, '');
+    if (cleanedRequested === 'all') {
+      throw new BadRequestException('Please select one particular college only.');
+    }
+
+    let effectiveSlug = String(authenticatedTenantSlug || user?.tenantSlug || '')
+      .toLowerCase()
+      .replace(/^tenant_/, '')
+      .replace(/^tenant-/, '')
+      .trim();
+
+    if (isSuperAdmin) {
+      if (cleanedRequested) {
+        effectiveSlug = cleanedRequested;
+      }
+    } else if (cleanedRequested && effectiveSlug && cleanedRequested !== effectiveSlug) {
+      throw new ForbiddenException('Admin can only remove attendance for their own authenticated college.');
+    }
+
+    if (!effectiveSlug || effectiveSlug === 'all') {
+      throw new BadRequestException('Unable to resolve a specific college tenant.');
+    }
+
+    const schema = this.getSchema(effectiveSlug);
+    const cleanSlug = schema.replace(/^tenant_/, '');
+
+    const rawCourse = String(dto.courseCd || '').trim();
+    const rawBranch = String(dto.branchCd || '').trim();
+    const rawBatch = String(dto.batchId || '').trim();
+    const rawSem = String(dto.semester || '').trim();
+    const rawSection = String(dto.section || 'ALL').trim();
+    const rawSubjectId = String(dto.subjectId || 'ALL').trim();
+    const sourceFilter = (dto.sourceFilter || 'EXCEL_IMPORT') as 'EXCEL_IMPORT' | 'MANUAL_ONLY' | 'ALL';
+
+    if (!rawCourse || rawCourse.toUpperCase() === 'ALL') {
+      throw new BadRequestException('Please select a specific Course.');
+    }
+    if (!rawBranch || rawBranch.toUpperCase() === 'ALL') {
+      throw new BadRequestException('Please select a specific Branch / Department.');
+    }
+    if (!rawBatch || rawBatch.toUpperCase() === 'ALL') {
+      throw new BadRequestException('Please select a specific Batch.');
+    }
+
+    const semCd = rawSem.replace(/\D/g, '').trim();
+    if (!semCd || rawSem.toUpperCase() === 'ALL') {
+      throw new BadRequestException('Please select a specific Semester.');
+    }
+
+    const fromDateStr = normalizeDateInput(dto.fromDate);
+    const toDateStr = normalizeDateInput(dto.toDate);
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!fromDateStr || !toDateStr || !dateRegex.test(fromDateStr) || !dateRegex.test(toDateStr)) {
+      throw new BadRequestException('Valid From Date and To Date (YYYY-MM-DD) are required.');
+    }
+    if (fromDateStr > toDateStr) {
+      throw new BadRequestException('From Date cannot be later than To Date.');
+    }
+
+    // Resolve authoritative college, course, department, and batch from PostgreSQL
+    const [tenantRows, colgRows, courseRows] = await Promise.all([
+      this.ds.query(
+        `SELECT code, slug, name FROM public.tenants WHERE LOWER(slug) = LOWER($1) LIMIT 1`,
+        [cleanSlug],
+      ).catch(() => []),
+      this.ds.query(
+        `SELECT code, colg_cd, name, slug FROM "${schema}".colleges WHERE LOWER(COALESCE(slug, '')) = LOWER($1) OR LOWER(COALESCE(code, '')) = LOWER($2) LIMIT 1`,
+        [cleanSlug, String(dto.collegeCode || cleanSlug)],
+      ).catch(() => []),
+      this.ds.query(
+        `SELECT id::text AS id, COALESCE(course_cd::text, '') AS course_cd, COALESCE(code::text, '') AS code, name
+         FROM "${schema}".courses
+         WHERE id::text = $1 OR LOWER(COALESCE(course_cd::text, '')) = LOWER($1) OR LOWER(COALESCE(code::text, '')) = LOWER($1)
+         LIMIT 1`,
+        [rawCourse],
+      ).catch(() => []),
+    ]);
+
+    const resolvedCourseCd = String(courseRows[0]?.course_cd || courseRows[0]?.code || rawCourse).trim();
+    const resolvedCourseName = String(courseRows[0]?.name || resolvedCourseCd);
+
+    const deptRows = await this.ds.query(
+      `SELECT id::text AS id, COALESCE(branch_cd::text, '') AS branch_cd, COALESCE(code::text, '') AS code, name
+       FROM "${schema}".departments
+       WHERE id::text = $1 OR LOWER(COALESCE(code::text, '')) = LOWER($1) OR LOWER(COALESCE(branch_cd::text, '')) = LOWER($1)
+       ORDER BY CASE WHEN LOWER(COALESCE(course_cd::text, '')) = LOWER($2) THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [rawBranch, resolvedCourseCd],
+    ).catch(() => []);
+
+    const deptId = String(deptRows[0]?.id || '').trim();
+    const resolvedBranchCd = String(deptRows[0]?.branch_cd || deptRows[0]?.code || rawBranch).trim();
+    const resolvedBranchName = String(deptRows[0]?.name || resolvedBranchCd);
+    const branchCandidates = Array.from(
+      new Set(
+        [deptId, resolvedBranchCd, deptRows[0]?.code, rawBranch]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter((v) => Boolean(v) && v !== 'all'),
+      ),
+    );
+
+    const batchRows = await this.ds.query(
+      `SELECT id::text AS id, COALESCE(batch_cd::text, '') AS batch_cd, COALESCE(code::text, '') AS code, COALESCE(year::text, '') AS year, name, COALESCE(course_cd::text, '') AS course_cd
+       FROM "${schema}".batches
+       WHERE id::text = $1 OR LOWER(COALESCE(batch_cd::text, '')) = LOWER($1) OR LOWER(COALESCE(code::text, '')) = LOWER($1) OR COALESCE(year::text, '') = $1
+       ORDER BY CASE WHEN LOWER(COALESCE(course_cd::text, '')) = LOWER($2) THEN 0 ELSE 1 END, year DESC NULLS LAST
+       LIMIT 1`,
+      [rawBatch, resolvedCourseCd],
+    ).catch(() => []);
+
+    const batchUuid = String(batchRows[0]?.id || '').trim();
+    const resolvedBatchCd = String(batchRows[0]?.batch_cd || batchRows[0]?.code || rawBatch).trim();
+    const resolvedBatchYear = String(batchRows[0]?.year || '').trim();
+    const resolvedBatchName = String(
+      batchRows[0]?.name || (resolvedBatchYear ? `Batch ${resolvedBatchYear}` : resolvedBatchCd),
+    );
+    const batchCandidates = Array.from(
+      new Set(
+        [resolvedBatchCd, batchRows[0]?.code, resolvedBatchYear, rawBatch]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter((v) => Boolean(v) && v !== 'all'),
+      ),
+    );
+
+    const courseCandidates = Array.from(
+      new Set(
+        [resolvedCourseCd, courseRows[0]?.code, rawCourse]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+
+    // Parameterized filter clauses (no string concatenation of user input)
+    const paramsNoDate: any[] = [
+      courseCandidates,
+      branchCandidates,
+      deptId,
+      batchUuid,
+      batchCandidates,
+      semCd,
+      rawSem.toLowerCase(),
+    ];
+
+    const clausesNoDate: string[] = [
+      `(LOWER(TRIM(COALESCE(s.course_cd::text, ''))) = ANY($1::text[]) OR EXISTS (SELECT 1 FROM "${schema}".batches b WHERE b.id::text = s.batch_id::text AND LOWER(TRIM(COALESCE(b.course_cd::text, ''))) = ANY($1::text[])))`,
+      `(
+        (COALESCE(TRIM(s.branch_cd::text), '') <> '' AND LOWER(TRIM(s.branch_cd::text)) = ANY($2::text[]))
+        OR (
+          COALESCE(TRIM(s.branch_cd::text), '') = ''
+          AND EXISTS (
+            SELECT 1 FROM "${schema}".subjects sub
+            WHERE sub.id::text = s.subject_id::text
+              AND (LOWER(TRIM(COALESCE(sub.branch_cd::text, ''))) = ANY($2::text[]) OR ($3::text <> '' AND sub.department_id::text = $3::text))
+          )
+        )
+      )`,
+      `(($4::text <> '' AND s.batch_id::text = $4::text) OR LOWER(TRIM(COALESCE(s.batch_cd::text, ''))) = ANY($5::text[]))`,
+      `(REGEXP_REPLACE(COALESCE(s.sem_cd::text, ''), '[^0-9]', '', 'g') = $6 OR LOWER(TRIM(COALESCE(s.sem_cd::text, ''))) = $7)`,
+    ];
+
+    let resolvedSecLabel = 'All Sections';
+    const normSec = this.normSecCode(rawSection);
+    if (rawSection && rawSection.toUpperCase() !== 'ALL') {
+      const secRows = await this.ds.query(
+        `SELECT id::text AS id, COALESCE(code::text, '') AS code, COALESCE(name, '') AS name
+         FROM "${schema}".sections
+         WHERE id::text = $1
+            OR LOWER(TRIM(COALESCE(code::text, ''))) = LOWER($1)
+            OR ($2::text <> '' AND LOWER(TRIM(COALESCE(code::text, ''))) = LOWER($2))
+            OR LOWER(TRIM(COALESCE(name, ''))) = LOWER($1)`,
+        [rawSection, normSec],
+      ).catch(() => []);
+
+      const secUuids = Array.from(
+        new Set(secRows.map((r: any) => String(r.id || '').trim()).filter(Boolean)),
+      );
+      const secAliasMap: Record<string, string[]> = {
+        '1': ['1', 'a', 'section 1', 'section a'],
+        '2': ['2', 'b', 'section 2', 'section b'],
+        '3': ['3', 'c', 'section 3', 'section c'],
+        '4': ['4', 'd', 'section 4', 'section d'],
+      };
+      const secCandidates = Array.from(
+        new Set(
+          [
+            rawSection.toLowerCase(),
+            normSec.toLowerCase(),
+            ...(secAliasMap[normSec] || []),
+            ...secRows.map((r: any) => String(r.code || '').trim().toLowerCase()),
+            ...secRows.map((r: any) => String(r.name || '').trim().toLowerCase()),
+          ].filter((v) => Boolean(v) && v !== 'all'),
+        ),
+      );
+
+      paramsNoDate.push(secCandidates, secUuids);
+      const pCand = paramsNoDate.length - 1;
+      const pUuid = paramsNoDate.length;
+      clausesNoDate.push(
+        `(LOWER(TRIM(COALESCE(s.section_cd::text, ''))) = ANY($${pCand}::text[]) OR (cardinality($${pUuid}::text[]) > 0 AND s.section_id::text = ANY($${pUuid}::text[])))`,
+      );
+      resolvedSecLabel = String(secRows[0]?.name || (normSec ? `Section ${normSec}` : rawSection));
+    }
+
+    if (rawSubjectId && rawSubjectId.toUpperCase() !== 'ALL') {
+      paramsNoDate.push(rawSubjectId);
+      clausesNoDate.push(`s.subject_id::text = $${paramsNoDate.length}::text`);
+    }
+
+    if (sourceFilter === 'EXCEL_IMPORT') {
+      clausesNoDate.push(`UPPER(COALESCE(s.session_type, '')) = 'EXCEL_IMPORT'`);
+    } else if (sourceFilter === 'MANUAL_ONLY') {
+      clausesNoDate.push(`UPPER(COALESCE(s.session_type, '')) <> 'EXCEL_IMPORT'`);
+    }
+
+    const paramsWithDate = [...paramsNoDate, fromDateStr, toDateStr];
+    const pFrom = paramsWithDate.length - 1;
+    const pTo = paramsWithDate.length;
+    const clausesWithDate = [
+      ...clausesNoDate,
+      `s.session_date::date >= $${pFrom}::date`,
+      `s.session_date::date <= $${pTo}::date`,
+    ];
+
+    const collegeName = String(
+      colgRows[0]?.name || tenantRows[0]?.name || cleanSlug.toUpperCase(),
+    );
+    const collegeCode = String(
+      colgRows[0]?.colg_cd || colgRows[0]?.code || tenantRows[0]?.code || dto.collegeCode || cleanSlug,
+    );
+
+    return {
+      schema,
+      cleanSlug,
+      college: { slug: cleanSlug, code: collegeCode, name: collegeName },
+      scope: {
+        courseCd: resolvedCourseCd,
+        courseName: resolvedCourseName,
+        branchCd: resolvedBranchCd,
+        branchName: resolvedBranchName,
+        batchCd: resolvedBatchCd,
+        batchName: resolvedBatchName,
+        semester: semCd,
+        section: rawSection || 'ALL',
+        sectionLabel: resolvedSecLabel,
+        subjectId: rawSubjectId || 'ALL',
+        fromDate: fromDateStr,
+        toDate: toDateStr,
+        sourceFilter,
+      },
+      whereNoDateSql: clausesNoDate.join(' AND '),
+      paramsNoDate,
+      whereWithDateSql: clausesWithDate.join(' AND '),
+      paramsWithDate,
+    };
+  }
+
+  async getBulkAttendanceRemovePreview(
+    tenantSlug: string,
+    query: BulkAttendanceScopeDto,
+    user?: any,
+  ) {
+    const ctx = await this.resolveBulkRemovalContext(tenantSlug, query, user);
+    const { schema, whereNoDateSql, paramsNoDate, whereWithDateSql, paramsWithDate } = ctx;
+
+    const [summaryRows, subjectRows, sampleRows, periodRows] = await Promise.all([
+      this.ds.query(
+        `SELECT
+           COUNT(DISTINCT s.id)::int AS sessions_count,
+           COUNT(DISTINCT CASE WHEN UPPER(COALESCE(s.session_type, '')) = 'EXCEL_IMPORT' THEN s.id END)::int AS excel_sessions_count,
+           COUNT(DISTINCT CASE WHEN UPPER(COALESCE(s.session_type, '')) <> 'EXCEL_IMPORT' THEN s.id END)::int AS manual_sessions_count,
+           COUNT(ar.id)::int AS records_count,
+           COUNT(ar.id) FILTER (WHERE UPPER(COALESCE(ar.status, '')) = 'PRESENT')::int AS present_count,
+           COUNT(ar.id) FILTER (WHERE UPPER(COALESCE(ar.status, '')) = 'ABSENT')::int AS absent_count,
+           COUNT(ar.id) FILTER (WHERE UPPER(COALESCE(ar.status, '')) = 'LATE')::int AS late_count,
+           COUNT(DISTINCT ar.student_id)::int AS distinct_students_count,
+           COUNT(DISTINCT s.subject_id)::int AS subjects_count
+         FROM "${schema}".attendance_sessions s
+         LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id
+         WHERE ${whereWithDateSql}`,
+        paramsWithDate,
+      ),
+      this.ds.query(
+        `SELECT
+           COALESCE(s.subject_id::text, '') AS subject_id,
+           COALESCE(NULLIF(TRIM(sub.sub_addinfo), ''), NULLIF(TRIM(sub.code), ''), 'UNKNOWN') AS subject_code,
+           COALESCE(sub.name, 'Subject') AS subject_name,
+           COALESCE(NULLIF(UPPER(TRIM(s.session_type)), ''), 'MANUAL') AS session_type,
+           COALESCE(NULLIF(TRIM(sec.name), ''), NULLIF(TRIM(s.section_cd), ''), 'All') AS section_label,
+           COUNT(DISTINCT s.id)::int AS sessions_count,
+           COUNT(ar.id)::int AS records_count,
+           COUNT(ar.id) FILTER (WHERE UPPER(COALESCE(ar.status, '')) = 'PRESENT')::int AS present_count,
+           COUNT(ar.id) FILTER (WHERE UPPER(COALESCE(ar.status, '')) = 'ABSENT')::int AS absent_count,
+           TO_CHAR(MIN(s.session_date::date), 'YYYY-MM-DD') AS min_date,
+           TO_CHAR(MAX(s.session_date::date), 'YYYY-MM-DD') AS max_date
+         FROM "${schema}".attendance_sessions s
+         LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id
+         LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
+         LEFT JOIN "${schema}".sections sec ON sec.id::text = s.section_id::text
+         WHERE ${whereWithDateSql}
+         GROUP BY s.subject_id, subject_code, sub.name, session_type, section_label
+         ORDER BY sessions_count DESC, subject_code ASC
+         LIMIT 50`,
+        paramsWithDate,
+      ),
+      this.ds.query(
+        `SELECT
+           s.id::text AS session_id,
+           TO_CHAR(s.session_date::date, 'YYYY-MM-DD') AS session_date,
+           COALESCE(s.session_time::text, '') AS session_time,
+           COALESCE(NULLIF(UPPER(TRIM(s.session_type)), ''), 'MANUAL') AS session_type,
+           COALESCE(NULLIF(TRIM(sub.sub_addinfo), ''), NULLIF(TRIM(sub.code), ''), '') AS subject_code,
+           COALESCE(sub.name, 'Subject') AS subject_name,
+           COALESCE(NULLIF(TRIM(sec.name), ''), NULLIF(TRIM(s.section_cd), ''), 'All') AS section_label,
+           COALESCE(s.topic_covered, '') AS topic_covered,
+           COUNT(ar.id)::int AS records_count
+         FROM "${schema}".attendance_sessions s
+         LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id
+         LEFT JOIN "${schema}".subjects sub ON sub.id::text = s.subject_id::text
+         LEFT JOIN "${schema}".sections sec ON sec.id::text = s.section_id::text
+         WHERE ${whereWithDateSql}
+         GROUP BY s.id, s.session_date, s.session_time, s.session_type, subject_code, sub.name, section_label, s.topic_covered
+         ORDER BY s.session_date DESC, s.session_time DESC
+         LIMIT 40`,
+        paramsWithDate,
+      ),
+      this.ds.query(
+        `SELECT
+           COALESCE(NULLIF(UPPER(TRIM(s.session_type)), ''), 'MANUAL') AS session_type,
+           TO_CHAR(MIN(s.session_date::date), 'YYYY-MM-DD') AS from_date,
+           TO_CHAR(MAX(s.session_date::date), 'YYYY-MM-DD') AS to_date,
+           COUNT(DISTINCT s.id)::int AS sessions_count,
+           COUNT(ar.id)::int AS records_count
+         FROM "${schema}".attendance_sessions s
+         LEFT JOIN "${schema}".attendance_records ar ON ar.session_id = s.id
+         WHERE ${whereNoDateSql}
+         GROUP BY COALESCE(NULLIF(UPPER(TRIM(s.session_type)), ''), 'MANUAL')
+         ORDER BY MAX(s.session_date::date) DESC
+         LIMIT 10`,
+        paramsNoDate,
+      ),
+    ]);
+
+    const s0 = summaryRows[0] || {};
+    return {
+      success: true,
+      college: ctx.college,
+      scope: ctx.scope,
+      summary: {
+        sessionsCount: Number(s0.sessions_count || 0),
+        excelSessionsCount: Number(s0.excel_sessions_count || 0),
+        manualSessionsCount: Number(s0.manual_sessions_count || 0),
+        recordsCount: Number(s0.records_count || 0),
+        presentCount: Number(s0.present_count || 0),
+        absentCount: Number(s0.absent_count || 0),
+        lateCount: Number(s0.late_count || 0),
+        distinctStudentsCount: Number(s0.distinct_students_count || 0),
+        subjectsCount: Number(s0.subjects_count || 0),
+      },
+      subjectBreakdown: subjectRows,
+      sampleSessions: sampleRows,
+      availablePeriods: periodRows,
+    };
+  }
+
+  async removeBulkAttendance(
+    tenantSlug: string,
+    body: BulkAttendanceScopeDto,
+    user?: any,
+  ) {
+    if (body?.confirm !== true) {
+      throw new BadRequestException('Deletion requires explicit confirmation (confirm=true).');
+    }
+
+    const ctx = await this.resolveBulkRemovalContext(tenantSlug, body, user);
+    const { schema, whereWithDateSql, paramsWithDate } = ctx;
+
+    const result = await this.ds.transaction(async (manager) => {
+      const targetRows: Array<{ id: string }> = await manager.query(
+        `SELECT s.id::text AS id
+         FROM "${schema}".attendance_sessions s
+         WHERE ${whereWithDateSql}
+         FOR UPDATE`,
+        paramsWithDate,
+      );
+
+      const sessionIds = targetRows.map((r) => r.id).filter(Boolean);
+      if (sessionIds.length === 0) {
+        return {
+          deletedSessions: 0,
+          deletedRecords: 0,
+          affectedStudents: 0,
+        };
+      }
+
+      const deletedRecRows: Array<{ id: string; student_id: string }> = await manager.query(
+        `DELETE FROM "${schema}".attendance_records
+         WHERE session_id = ANY($1::uuid[])
+         RETURNING id::text AS id, student_id::text AS student_id`,
+        [sessionIds],
+      );
+
+      const deletedSessRows: Array<{ id: string }> = await manager.query(
+        `DELETE FROM "${schema}".attendance_sessions
+         WHERE id = ANY($1::uuid[])
+         RETURNING id::text AS id`,
+        [sessionIds],
+      );
+
+      const affectedStudents = new Set(
+        deletedRecRows.map((r) => r.student_id).filter(Boolean),
+      ).size;
+
+      return {
+        deletedSessions: deletedSessRows.length,
+        deletedRecords: deletedRecRows.length,
+        affectedStudents,
+      };
+    });
+
+    this.logger.warn(
+      `[BulkAttendanceRemove] Admin=${user?.email || user?.sub || 'unknown'} role=${user?.role} schema=${schema} scope=${JSON.stringify(ctx.scope)} deletedSessions=${result.deletedSessions} deletedRecords=${result.deletedRecords} affectedStudents=${result.affectedStudents}`,
+    );
+
+    return {
+      success: true,
+      message:
+        result.deletedSessions > 0
+          ? `Removed ${result.deletedSessions} session(s) and ${result.deletedRecords} student attendance record(s) across ${result.affectedStudents} student(s) for ${ctx.college.name} (${ctx.scope.fromDate} to ${ctx.scope.toDate}).`
+          : `No matching attendance records found for ${ctx.college.name} (${ctx.scope.fromDate} to ${ctx.scope.toDate}).`,
+      college: ctx.college,
+      scope: ctx.scope,
+      ...result,
     };
   }
 }

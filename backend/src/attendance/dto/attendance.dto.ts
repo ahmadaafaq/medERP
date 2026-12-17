@@ -1,9 +1,9 @@
 import {
   IsDateString, IsString, IsOptional,
   IsArray, ValidateNested, IsEnum, ArrayMinSize, IsBoolean,
-  IsNotEmpty,
+  IsNotEmpty, IsIn,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export enum AttendanceStatus {
@@ -153,4 +153,70 @@ export class AttendanceQueryDto {
   @IsOptional()
   @IsDateString()
   toDate?: string;
+}
+
+export class BulkAttendanceScopeDto {
+  @ApiPropertyOptional({ description: 'Single tenant slug (SuperAdmin only; ignored/enforced for College Admin)' })
+  @IsOptional()
+  @IsString()
+  tenant?: string;
+
+  @ApiPropertyOptional({ description: 'Explicit college slug for particular college scoping' })
+  @IsOptional()
+  @IsString()
+  collegeSlug?: string;
+
+  @ApiPropertyOptional({ description: 'Explicit college code for audit/label verification' })
+  @IsOptional()
+  @IsString()
+  collegeCode?: string;
+
+  @ApiProperty({ description: 'Course code or UUID' })
+  @IsString()
+  @IsNotEmpty()
+  courseCd: string;
+
+  @ApiProperty({ description: 'Branch/Department ID or code' })
+  @IsString()
+  @IsNotEmpty()
+  branchCd: string;
+
+  @ApiProperty({ description: 'Batch ID, batch_cd, or batch year' })
+  @IsString()
+  @IsNotEmpty()
+  batchId: string;
+
+  @ApiProperty({ description: 'Target semester number (e.g. "1".."8")' })
+  @IsString()
+  @IsNotEmpty()
+  semester: string;
+
+  @ApiPropertyOptional({ description: 'Section code/name or ALL' })
+  @IsOptional()
+  @IsString()
+  section?: string;
+
+  @ApiPropertyOptional({ description: 'Optional subject UUID or ALL' })
+  @IsOptional()
+  @IsString()
+  subjectId?: string;
+
+  @ApiProperty({ example: '2026-01-01' })
+  @IsDateString()
+  fromDate: string;
+
+  @ApiProperty({ example: '2026-06-30' })
+  @IsDateString()
+  toDate: string;
+
+  @ApiPropertyOptional({ enum: ['EXCEL_IMPORT', 'MANUAL_ONLY', 'ALL'], default: 'EXCEL_IMPORT' })
+  @IsOptional()
+  @IsIn(['EXCEL_IMPORT', 'MANUAL_ONLY', 'ALL'])
+  sourceFilter?: 'EXCEL_IMPORT' | 'MANUAL_ONLY' | 'ALL';
+
+  @ApiPropertyOptional({ description: 'Explicit confirmation flag required when executing deletion' })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  confirm?: boolean;
 }

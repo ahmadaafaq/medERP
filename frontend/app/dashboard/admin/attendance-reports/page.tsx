@@ -577,12 +577,18 @@ export default function MISAttendanceReportsPage() {
       // 2. PostgreSQL Fallback
       if (selectedBatch) {
         let mUrl = `${API_BASE}/attendance/batches/${selectedBatch}/matrix-report?tenant=${slug}&includeMerged=${includeMerged}`;
+        if (selectedCourse) mUrl += `&courseCd=${encodeURIComponent(selectedCourse)}`;
+        if (selectedBranch) mUrl += `&branchCd=${encodeURIComponent(selectedBranch)}`;
+        if (selectedSem) mUrl += `&semCd=${encodeURIComponent(selectedSem)}`;
         if (selectedSection && selectedSection !== 'all') mUrl += `&section=${encodeURIComponent(selectedSection)}`;
         if (selectedSubjectId !== 'all') mUrl += `&subjectId=${encodeURIComponent(selectedSubjectId)}`;
         if (fromDate) mUrl += `&fromDate=${fromDate}`;
         if (toDate) mUrl += `&toDate=${toDate}`;
 
         let rUrl = `${API_BASE}/attendance/batches/${selectedBatch}/report?tenant=${slug}`;
+        if (selectedCourse) rUrl += `&courseCd=${encodeURIComponent(selectedCourse)}`;
+        if (selectedBranch) rUrl += `&branchCd=${encodeURIComponent(selectedBranch)}`;
+        if (selectedSem) rUrl += `&semCd=${encodeURIComponent(selectedSem)}`;
         if (selectedSection && selectedSection !== 'all') rUrl += `&section=${encodeURIComponent(selectedSection)}`;
         if (selectedSubjectId !== 'all') rUrl += `&subjectId=${encodeURIComponent(selectedSubjectId)}`;
         if (fromDate) rUrl += `&fromDate=${fromDate}`;

@@ -2000,6 +2000,13 @@ export default function AdminAssessmentMarksPage() {
       <MarksExcelModal
         isOpen={showMarksExcelModal}
         onClose={() => setShowMarksExcelModal(false)}
+        initialFilters={{
+          collegeSlug: selectedCollegeSlug,
+          courseCd: selectedCourseCd,
+          branchCd: selectedBranchCd,
+          batchCd: selectedBatchCd,
+          semester: selectedSemCd,
+        }}
       />
     </div>
   );

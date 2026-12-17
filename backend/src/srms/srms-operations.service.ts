@@ -79,7 +79,7 @@ export class SrmsOperationsService {
     private readonly srmsMasterService: SrmsMasterService,
     private readonly libraryService: LibraryService,
     private readonly studentMasterService: StudentMasterService,
-  ) {}
+  ) { }
 
   private normalizeDateToIso(d: any): string | null {
     if (!d) return null;
@@ -135,24 +135,48 @@ export class SrmsOperationsService {
     return { normalizedCode: clean, tokens: [upper] };
   }
 
-  private async getSchemaColumnsMap(slug: string, tables: string[]): Promise<Map<string, Set<string>>> {
+  private readonly schemaColumnsCache = new Map<
+    string,
+    { expiresAt: number; cols: Map<string, Set<string>>; types: Map<string, string> }
+  >();
+
+  private async getSchemaColumnsAndTypes(
+    slug: string,
+    tables: string[],
+  ): Promise<{ cols: Map<string, Set<string>>; types: Map<string, string> }> {
     const schema = `tenant_${slug}`;
+    const cacheKey = `${schema}:${[...tables].sort().join(',')}`;
+    const cached = this.schemaColumnsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { cols: cached.cols, types: cached.types };
+    }
     const rows = await this.tenantSchemaService
       .queryInTenant(
         slug,
-        `SELECT table_name, column_name
+        `SELECT table_name, column_name, data_type
          FROM information_schema.columns
          WHERE table_schema = $1 AND table_name = ANY($2::text[])`,
         [schema, tables],
       )
       .catch(() => []);
-    const map = new Map<string, Set<string>>();
+    const cols = new Map<string, Set<string>>();
+    const types = new Map<string, string>();
     for (const r of rows) {
       const tbl = String(r.table_name || '');
-      if (!map.has(tbl)) map.set(tbl, new Set<string>());
-      map.get(tbl)!.add(String(r.column_name || ''));
+      const col = String(r.column_name || '');
+      if (!cols.has(tbl)) cols.set(tbl, new Set<string>());
+      cols.get(tbl)!.add(col);
+      types.set(`${tbl}.${col}`, String(r.data_type || '').toLowerCase());
     }
-    return map;
+    if (cols.size > 0) {
+      this.schemaColumnsCache.set(cacheKey, { expiresAt: Date.now() + 300000, cols, types });
+    }
+    return { cols, types };
+  }
+
+  private async getSchemaColumnsMap(slug: string, tables: string[]): Promise<Map<string, Set<string>>> {
+    const { cols } = await this.getSchemaColumnsAndTypes(slug, tables);
+    return cols;
   }
 
   private cleanBranchLabel(val: any): string {
@@ -239,7 +263,7 @@ export class SrmsOperationsService {
           this.cachedBTechCseJson = JSON.parse(fs.readFileSync(p, 'utf-8'));
           return this.cachedBTechCseJson;
         }
-      } catch {}
+      } catch { }
     }
     return null;
   }
@@ -299,7 +323,7 @@ export class SrmsOperationsService {
                 second: '2-digit',
                 hour12: true,
               });
-            } catch {}
+            } catch { }
             return { time: formattedTime, rawTime, device: devName };
           });
         if (punches.length > 0) {
@@ -483,6 +507,38 @@ export class SrmsOperationsService {
     const schema = `tenant_${targetSlug}`;
 
     if (isSrmsTenant(targetSlug)) {
+      const localRows = await this.tenantSchemaService
+        .queryInTenant(
+          targetSlug,
+          `SELECT sess.id,
+                  sess.session_date AS lecturedt,
+                  COALESCE(ts.start_time, '08:30') AS starttm,
+                  COALESCE(ts.end_time, '09:30') AS endtm,
+                  COALESCE(sub.code, sub.sub_addinfo, 'LEC') AS sub_cd,
+                  COALESCE(sub.name, sess.topic_covered, 'Subject') AS sub_name,
+                  sess.topic_covered,
+                  s.registration_no AS stud_reg_no,
+                  s.name AS stud_name,
+                  ar.status,
+                  (CASE WHEN ar.status = 'PRESENT' OR ar.status = 'LATE' THEN 'Y' ELSE 'N' END) AS "IsPresent"
+           FROM "${schema}".attendance_sessions sess
+           JOIN "${schema}".attendance_records ar ON ar.session_id::text = sess.id::text
+           JOIN "${schema}".students s ON s.id::text = ar.student_id::text
+           LEFT JOIN "${schema}".subjects sub ON sub.id::text = sess.subject_id::text
+           LEFT JOIN "${schema}".timetable_slots ts ON ts.id::text = sess.timetable_slot_id::text
+           WHERE sess.is_cancelled = false
+             AND COALESCE(sess.topic_covered, '') NOT LIKE 'Synced Attendance%'
+             AND (s.registration_no::text = $1::text OR s.rollno::text = $1::text OR s.id::text = $1::text)
+             AND ($2::text = '' OR sub.code::text = $2::text OR sub.sub_addinfo::text = $2::text OR sess.subject_id::text = $2::text OR sub.name::text ILIKE '%' || $2::text || '%')
+             AND ($3::text = '' OR sess.sem_cd::text = $3::text)
+           ORDER BY sess.session_date DESC`,
+          [uid, ddl_sub, sem_cd === 'all' ? '' : sem_cd],
+        )
+        .catch(() => []);
+      if (Array.isArray(localRows) && localRows.length > 0) {
+        return { success: true, data: localRows, count: localRows.length, source: 'POSTGRESQL_DATABASE' };
+      }
+
       const data = await srmsPost('student/GetEngSemSubwiseStatus', {
         ddl_sub,
         ddl_batch,
@@ -622,7 +678,7 @@ export class SrmsOperationsService {
         rawList = json;
         srmsSuccess = true;
       }
-    } catch {}
+    } catch { }
 
     if (!srmsSuccess || rawList.length === 0) {
       const dbBooks = await fetchFromPg();
@@ -678,7 +734,7 @@ export class SrmsOperationsService {
         pdf_url: b.pdf_url ?? undefined,
         external_link: b.external_link ?? undefined,
       }));
-      this.libraryService.bulkUpsertDigitalBooks(targetSlug, bulkItems, colg).catch(() => {});
+      this.libraryService.bulkUpsertDigitalBooks(targetSlug, bulkItems, colg).catch(() => { });
     }
 
     return {
@@ -747,7 +803,7 @@ export class SrmsOperationsService {
         try {
           const parsed = JSON.parse(data);
           rawList = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.data) ? parsed.data : Array.isArray(parsed?.Table) ? parsed.Table : [];
-        } catch {}
+        } catch { }
       } else if (Array.isArray(data)) {
         rawList = data;
       } else if (data && typeof data === 'object') {
@@ -762,7 +818,7 @@ export class SrmsOperationsService {
           branch_cd: Number(branch_cd.replace(/'/g, '')) || 1,
         });
         if (Array.isArray(fbData) && fbData.length > 0) rawList = fbData;
-      } catch {}
+      } catch { }
     }
 
     if (rawList.length === 0) {
@@ -777,11 +833,11 @@ export class SrmsOperationsService {
     const toTitleCase = (str: string) =>
       str
         ? str
-            .toLowerCase()
-            .split(' ')
-            .filter(Boolean)
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-            .join(' ')
+          .toLowerCase()
+          .split(' ')
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ')
         : '';
 
     const normalizeResidency = (rawVal: any): string => {
@@ -910,6 +966,19 @@ export class SrmsOperationsService {
     attList: any[],
     meta: { colg_cd: any; course_cd: any; branch_cd: any; batch_cd: any; sem_cd: any; section_cd: any; fdt: string; tdt: string },
   ) {
+    // Do not create dummy `tdt` summary sessions when SRMS returned zero attended lectures across the whole response.
+    const hasAnyPresent = attList.some(
+      (stud: any) =>
+        Array.isArray(stud?.subjects) &&
+        stud.subjects.some((sub: any) => {
+          const m = String(sub?.attendance || '').match(/(\d+)\/(\d+)/);
+          return m && parseInt(m[1], 10) > 0;
+        }),
+    );
+    if (!hasAnyPresent) {
+      return;
+    }
+
     const schema = `tenant_${slug}`;
     try {
       const schemaCols = await this.getSchemaColumnsMap(slug, ['students']);
@@ -941,7 +1010,7 @@ export class SrmsOperationsService {
              SET ${conflictUpdates.join(', ')}`,
             insertParams,
           )
-          .catch(() => {});
+          .catch(() => { });
       }
 
       const subMap = new Map<string, string>();
@@ -969,14 +1038,17 @@ export class SrmsOperationsService {
       }
 
       const sessDate = this.normalizeDateToIso(meta.tdt) || new Date().toISOString().split('T')[0];
+      const secVal = String(meta.section_cd || 1);
       for (const [code, subId] of Array.from(subMap.entries())) {
         const existingSession = await this.tenantSchemaService
           .queryInTenant(
             slug,
             `SELECT id FROM "${schema}".attendance_sessions
              WHERE subject_id::text = $1::text AND course_cd::text = $2::text
-               AND batch_cd::text = $3::text AND sem_cd::text = $4::text AND session_date::date = $5::date LIMIT 1`,
-            [subId, String(meta.course_cd), String(meta.batch_cd), String(meta.sem_cd), sessDate],
+               AND branch_cd::text = $3::text AND batch_cd::text = $4::text
+               AND sem_cd::text = $5::text AND COALESCE(section_cd::text, '1') = $6::text
+               AND session_date::date = $7::date LIMIT 1`,
+            [subId, String(meta.course_cd), String(meta.branch_cd), String(meta.batch_cd), String(meta.sem_cd), secVal, sessDate],
           )
           .catch(() => []);
         let sessId = existingSession?.[0]?.id;
@@ -987,7 +1059,7 @@ export class SrmsOperationsService {
               `INSERT INTO "${schema}".attendance_sessions
                 (subject_id, session_date, course_cd, branch_cd, batch_cd, sem_cd, section_cd, topic_covered, is_cancelled)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false) RETURNING id`,
-              [subId, sessDate, String(meta.course_cd), String(meta.branch_cd), String(meta.batch_cd), String(meta.sem_cd), String(meta.section_cd || 1), `Synced Attendance (${meta.fdt} to ${meta.tdt})`],
+              [subId, sessDate, String(meta.course_cd), String(meta.branch_cd), String(meta.batch_cd), String(meta.sem_cd), secVal, `Synced Attendance (${meta.fdt} to ${meta.tdt})`],
             )
             .catch(() => []);
           sessId = ins?.[0]?.id;
@@ -1011,11 +1083,11 @@ export class SrmsOperationsService {
                 `INSERT INTO "${schema}".attendance_records (session_id, student_id, status) VALUES ($1,$2,$3) ON CONFLICT (session_id, student_id) DO UPDATE SET status = EXCLUDED.status`,
                 [sessId, studentId, status],
               )
-              .catch(() => {});
+              .catch(() => { });
           }
         }
       }
-    } catch {}
+    } catch { }
   }
 
   private async serveBTechCseBatch17Attendance(
@@ -1034,8 +1106,8 @@ export class SrmsOperationsService {
 
     const effectiveSubList = options.cleanSubCd
       ? BTECH_CSE_SUBJECT_LIST.filter(
-          (s) => s.sub_cd === options.cleanSubCd || s.sub_name.toLowerCase() === options.cleanSubCd?.toLowerCase(),
-        )
+        (s) => s.sub_cd === options.cleanSubCd || s.sub_name.toLowerCase() === options.cleanSubCd?.toLowerCase(),
+      )
       : BTECH_CSE_SUBJECT_LIST;
     const activeSubList = effectiveSubList.length > 0 ? effectiveSubList : BTECH_CSE_SUBJECT_LIST;
     const activeSubjectColumns = activeSubList.map((s) => s.sub_name);
@@ -1240,6 +1312,554 @@ export class SrmsOperationsService {
     return { success: false, message: 'No attendance data found for B.Tech CSE Batch 17', data: [], subjectList: BTECH_CSE_SUBJECT_LIST, subjectColumns: activeSubjectColumns, count: 0 };
   }
 
+  private async resolveAttendanceCohortContext(
+    targetSlug: string,
+    params: Record<string, any>,
+  ) {
+    const schema = `tenant_${targetSlug}`;
+    const courseFilter = this.normalizeCohortParam(params.course_cd);
+    const branchFilter = this.normalizeCohortParam(params.branch_cd);
+    const batchFilter = this.normalizeCohortParam(params.batch_cd);
+    const semFilter = this.normalizeCohortParam(params.sem_cd);
+    const { normalizedCode: secNormalizedCode, tokens: secTokens } = this.normalizeSectionFilter(params.section_cd);
+    const secFilter = secNormalizedCode || (secTokens.length > 0 ? secTokens[0] : null);
+    const rawSubCd = params.subject_cd ?? params.sub_cd ?? null;
+    const cleanSubCd =
+      rawSubCd && String(rawSubCd).toLowerCase() !== 'all' && String(rawSubCd).trim() !== ''
+        ? String(rawSubCd).trim()
+        : null;
+
+    const { cols: schemaCols, types: schemaColTypes } = await this.getSchemaColumnsAndTypes(targetSlug, [
+      'students',
+      'batches',
+      'departments',
+      'sections',
+      'student_admissions',
+      'attendance_sessions',
+      'attendance_records',
+      'subjects',
+      'timetable_slots',
+    ]);
+    const isArSessionUuid =
+      schemaColTypes.get('attendance_records.session_id') === 'uuid' &&
+      schemaColTypes.get('attendance_sessions.id') === 'uuid';
+    const isArStudentUuid =
+      schemaColTypes.get('attendance_records.student_id') === 'uuid' &&
+      schemaColTypes.get('students.id') === 'uuid';
+    const batCols = schemaCols.get('batches') || new Set<string>();
+    const deptCols = schemaCols.get('departments') || new Set<string>();
+    const secCols = schemaCols.get('sections') || new Set<string>();
+
+    // Scope batch, dept, and section lookups concurrently to cut roundtrips.
+    const [batchMatches, deptMatches, matchedSectionIds] = await Promise.all([
+      (async (): Promise<any[]> => {
+        if (!batchFilter || batCols.size === 0) return [];
+        const hasBatchCd = batCols.has('batch_cd');
+        const hasBatchName = batCols.has('name');
+        const hasBatchCourseCd = batCols.has('course_cd');
+        const rawBatRows = await this.tenantSchemaService
+          .queryInTenant(
+            targetSlug,
+            `SELECT id, code, year${hasBatchCourseCd ? ', course_cd' : ''}${hasBatchCd ? ', batch_cd' : ''}${hasBatchName ? ', name' : ''}
+             FROM "${schema}".batches
+             WHERE (
+               id::text = $1::text
+               OR LOWER(code::text) = LOWER($1::text)
+               ${hasBatchCd ? 'OR LOWER(batch_cd::text) = LOWER($1::text)' : ''}
+               OR year::text = $1::text
+             )
+             ${hasBatchCourseCd ? 'AND ($2::text IS NULL OR course_cd::text = $2::text OR course_cd IS NULL)' : ''}`,
+            hasBatchCourseCd ? [batchFilter, courseFilter] : [batchFilter],
+          )
+          .catch(() => []);
+        const exactCourseBatches = courseFilter
+          ? rawBatRows.filter((b: any) => String(b.course_cd || '').trim() === courseFilter)
+          : [];
+        return exactCourseBatches.length > 0 ? exactCourseBatches : rawBatRows;
+      })(),
+      (async (): Promise<any[]> => {
+        if (!branchFilter || deptCols.size === 0) return [];
+        const hasDeptBranchCd = deptCols.has('branch_cd');
+        const hasDeptCourseCd = deptCols.has('course_cd');
+        const rawDeptRows = await this.tenantSchemaService
+          .queryInTenant(
+            targetSlug,
+            `SELECT id, code, name${hasDeptBranchCd ? ', branch_cd' : ''}${hasDeptCourseCd ? ', course_cd' : ''}
+             FROM "${schema}".departments
+             WHERE (
+               id::text = $1::text
+               OR LOWER(code::text) = LOWER($1::text)
+               ${hasDeptBranchCd ? 'OR LOWER(branch_cd::text) = LOWER($1::text)' : ''}
+             )
+             ${hasDeptCourseCd ? 'AND ($2::text IS NULL OR course_cd::text = $2::text OR course_cd IS NULL)' : ''}`,
+            hasDeptCourseCd ? [branchFilter, courseFilter] : [branchFilter],
+          )
+          .catch(() => []);
+        const exactCourseDepts = courseFilter
+          ? rawDeptRows.filter((d: any) => String(d.course_cd || '').trim() === courseFilter)
+          : [];
+        return exactCourseDepts.length > 0 ? exactCourseDepts : rawDeptRows;
+      })(),
+      (async (): Promise<string[]> => {
+        if (!secFilter || secCols.size === 0) return [];
+        const secRows = await this.tenantSchemaService
+          .queryInTenant(
+            targetSlug,
+            `SELECT id, code, name
+             FROM "${schema}".sections
+             WHERE id::text = $1::text
+                OR UPPER(TRIM(COALESCE(code::text, ''))) = ANY($2::text[])
+                OR UPPER(TRIM(COALESCE(name::text, ''))) = ANY($2::text[])`,
+            [secFilter, secTokens],
+          )
+          .catch(() => []);
+        return secRows.map((r: any) => String(r.id));
+      })(),
+    ]);
+    const matchedBatchIds = Array.from(new Set(batchMatches.map((b: any) => String(b.id))));
+    const matchedBatchCodes = Array.from(
+      new Set(
+        batchMatches
+          .flatMap((b: any) => [b.code, b.batch_cd, b.year])
+          .filter(Boolean)
+          .map((v: any) => String(v).trim()),
+      ),
+    );
+    const preferredDept = deptMatches[0] || null;
+    const branchTargets = Array.from(
+      new Set(
+        [branchFilter, ...deptMatches.flatMap((d: any) => [d.id, d.code, d.branch_cd])]
+          .filter(Boolean)
+          .map((v: any) => String(v).trim()),
+      ),
+    );
+    const deptLabels = deptMatches.map((d: any) => String(d.name || '').trim()).filter(Boolean);
+
+    return {
+      schema,
+      courseFilter,
+      branchFilter,
+      batchFilter,
+      semFilter,
+      secNormalizedCode,
+      secTokens,
+      secFilter,
+      cleanSubCd,
+      schemaCols,
+      isArSessionUuid,
+      isArStudentUuid,
+      batchMatches,
+      matchedBatchIds,
+      matchedBatchCodes,
+      preferredDept,
+      branchTargets,
+      deptLabels,
+      matchedSectionIds,
+    };
+  }
+
+  private buildAttendanceSessionFilterSql(
+    ctx: Awaited<ReturnType<SrmsOperationsService['resolveAttendanceCohortContext']>>,
+    options: { fdt?: string; tdt?: string; includeSubFilter?: boolean } = {},
+  ) {
+    const sessCols = ctx.schemaCols.get('attendance_sessions') || new Set<string>();
+    const subCols = ctx.schemaCols.get('subjects') || new Set<string>();
+    const tsCols = ctx.schemaCols.get('timetable_slots') || new Set<string>();
+    const batCols = ctx.schemaCols.get('batches') || new Set<string>();
+
+    const hasSessCancelled = sessCols.has('is_cancelled');
+    const hasSessCourseCd = sessCols.has('course_cd');
+    const hasSessBranchCd = sessCols.has('branch_cd');
+    const hasSessBatchCd = sessCols.has('batch_cd');
+    const hasSessBatchId = sessCols.has('batch_id');
+    const hasSessSemCd = sessCols.has('sem_cd');
+    const hasSessSecCd = sessCols.has('section_cd');
+    const hasSessSlotId = sessCols.has('timetable_slot_id');
+    const hasSessTopic = sessCols.has('topic_covered');
+    const hasSubCourseCd = subCols.has('course_cd');
+    const hasSubBranchCd = subCols.has('branch_cd');
+    const hasSubDeptId = subCols.has('department_id');
+    const hasSubAddInfo = subCols.has('sub_addinfo');
+    const hasTs = tsCols.size > 0;
+    const hasTsCourseCd = tsCols.has('course_cd');
+    const hasTsBranchCd = tsCols.has('branch_cd');
+    const hasTsBatchCd = tsCols.has('batch_cd');
+    const hasTsSem = tsCols.has('semester');
+    const hasTsSec = tsCols.has('section');
+    const hasSessTsJoin = hasTs && hasSessSlotId;
+    const hasSessBatJoin = batCols.size > 0 && hasSessBatchId;
+
+    const params: any[] = [];
+    const pushParam = (val: any) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    const where: string[] = [...(hasSessCancelled ? ['sess.is_cancelled = false'] : [])];
+
+    if (options.fdt && options.tdt) {
+      const pFdt = pushParam(options.fdt);
+      const pTdt = pushParam(options.tdt);
+      where.push(`sess.session_date::date >= ${pFdt}::date`, `sess.session_date::date <= ${pTdt}::date`);
+    }
+
+    if (ctx.courseFilter) {
+      const pCourse = pushParam(ctx.courseFilter);
+      const conds: string[] = [];
+      if (hasSessCourseCd) conds.push(`sess.course_cd::text = ${pCourse}::text`);
+      if (hasSubCourseCd) conds.push(`sub.course_cd::text = ${pCourse}::text`);
+      if (hasSessTsJoin && hasTsCourseCd) conds.push(`ts.course_cd::text = ${pCourse}::text`);
+      if (hasSessBatJoin && batCols.has('course_cd')) conds.push(`b.course_cd::text = ${pCourse}::text`);
+      if (conds.length > 0) where.push(`(${conds.join(' OR ')})`);
+    }
+
+    if (ctx.branchFilter && ctx.branchTargets.length > 0) {
+      const pBranchArr = pushParam(ctx.branchTargets);
+      const conds: string[] = [];
+      if (hasSessBranchCd) conds.push(`sess.branch_cd::text = ANY(${pBranchArr}::text[])`);
+      if (hasSubBranchCd) conds.push(`sub.branch_cd::text = ANY(${pBranchArr}::text[])`);
+      if (hasSubDeptId) conds.push(`sub.department_id::text = ANY(${pBranchArr}::text[])`);
+      if (hasSessTsJoin && hasTsBranchCd) conds.push(`ts.branch_cd::text = ANY(${pBranchArr}::text[])`);
+      if (conds.length > 0) where.push(`(${conds.join(' OR ')})`);
+    }
+
+    if (ctx.batchFilter) {
+      const pBatch = pushParam(ctx.batchFilter);
+      const batchTargets = Array.from(new Set([ctx.batchFilter, ...ctx.matchedBatchCodes]));
+      const conds: string[] = [];
+      if (hasSessBatchCd) {
+        if (batchTargets.length > 1) {
+          conds.push(`sess.batch_cd::text = ANY(${pushParam(batchTargets)}::text[])`);
+        } else {
+          conds.push(`sess.batch_cd::text = ${pBatch}::text`);
+        }
+      }
+      if (hasSessBatchId) {
+        conds.push(`sess.batch_id::text = ${pBatch}::text`);
+        if (ctx.matchedBatchIds.length > 0) {
+          conds.push(`sess.batch_id::text = ANY(${pushParam(ctx.matchedBatchIds)}::text[])`);
+        }
+      }
+      if (hasSessBatJoin) {
+        if (ctx.matchedBatchCodes.length > 0) {
+          conds.push(`b.code::text = ANY(${pushParam(ctx.matchedBatchCodes)}::text[])`);
+        }
+        if (batCols.has('batch_cd')) conds.push(`b.batch_cd::text = ${pBatch}::text`);
+        conds.push(`b.code::text = ${pBatch}::text`);
+      }
+      if (hasSessTsJoin && hasTsBatchCd) conds.push(`ts.batch_cd::text = ${pBatch}::text`);
+      if (conds.length > 0) where.push(`(${conds.join(' OR ')})`);
+    }
+
+    if (ctx.semFilter) {
+      const pSem = pushParam(ctx.semFilter);
+      const conds: string[] = [];
+      if (hasSessSemCd) conds.push(`sess.sem_cd::text = ${pSem}::text`);
+      if (hasSessTsJoin && hasTsSem) conds.push(`ts.semester::text = ${pSem}::text`);
+      if (conds.length > 0) where.push(`(${conds.join(' OR ')})`);
+    }
+
+    if (ctx.secTokens.length > 0) {
+      const pSec = pushParam(ctx.secTokens);
+      const conds: string[] = [];
+      if (hasSessSecCd) conds.push(`UPPER(TRIM(COALESCE(sess.section_cd::text, ''))) = ANY(${pSec}::text[])`);
+      if (hasSessTsJoin && hasTsSec) conds.push(`UPPER(TRIM(COALESCE(ts.section::text, ''))) = ANY(${pSec}::text[])`);
+      if (conds.length > 0) where.push(`(${conds.join(' OR ')})`);
+    }
+
+    if (options.includeSubFilter && ctx.cleanSubCd) {
+      const pSub = pushParam(ctx.cleanSubCd);
+      const conds = [
+        `sub.code::text = ${pSub}::text`,
+        ...(hasSubAddInfo ? [`sub.sub_addinfo::text = ${pSub}::text`] : []),
+        `sess.subject_id::text = ${pSub}::text`,
+        `sub.name::text ILIKE '%' || ${pSub}::text || '%'`,
+        ...(hasSessTsJoin ? [`ts.topic::text ILIKE '%' || ${pSub}::text || '%'`] : []),
+        ...(hasSessTopic ? [`sess.topic_covered::text ILIKE '%' || ${pSub}::text || '%'`] : []),
+      ];
+      where.push(`(${conds.join(' OR ')})`);
+    }
+
+    return {
+      whereSql: where.length > 0 ? where.join(' AND ') : '1=1',
+      params,
+      hasSessTsJoin,
+      hasSessBatJoin,
+      hasSessSlotId,
+      hasSessTopic,
+      hasSessCourseCd,
+      hasSessBranchCd,
+      hasSessBatchCd,
+      hasSessSemCd,
+      hasSessSecCd,
+      hasSubAddInfo,
+      hasTsSec,
+    };
+  }
+
+  private async fetchPgCohortStudents(
+    targetSlug: string,
+    ctx: Awaited<ReturnType<SrmsOperationsService['resolveAttendanceCohortContext']>>,
+  ): Promise<any[]> {
+    const studCols = ctx.schemaCols.get('students') || new Set<string>();
+    if (studCols.size === 0) return [];
+    const saCols = ctx.schemaCols.get('student_admissions') || new Set<string>();
+    const secCols = ctx.schemaCols.get('sections') || new Set<string>();
+
+    const hasStudBranchId = studCols.has('branch_id');
+    const hasStudDeptId = studCols.has('department_id');
+    const hasStudSectionId = studCols.has('section_id');
+    const hasStudIsActive = studCols.has('is_active');
+    const hasSa = saCols.size > 0;
+    const hasSaCourseCode = saCols.has('course_code');
+    const hasSaCourseId = saCols.has('course_id');
+    const hasSaBranchId = saCols.has('branch_id');
+    const hasSaBranchCode = saCols.has('branch_code');
+    const hasSaBranchName = saCols.has('branch_name');
+    const hasSaBatchId = saCols.has('batch_id');
+    const hasSaBatchCode = saCols.has('batch_code');
+    const hasSaSectionId = saCols.has('section_id');
+
+    const batchConds = [
+      's.batch_id::text = $2::text',
+      's.batch_cd::text = $2::text',
+      '(array_length($3::text[], 1) > 0 AND (s.batch_id::text = ANY($3::text[]) OR s.batch_cd::text = ANY($4::text[])))',
+    ];
+    if (hasSaBatchId) {
+      batchConds.push('sa.batch_id::text = $2::text', '(array_length($3::text[], 1) > 0 AND sa.batch_id::text = ANY($3::text[]))');
+    }
+    if (hasSaBatchCode) {
+      batchConds.push('sa.batch_code::text = $2::text', '(array_length($4::text[], 1) > 0 AND sa.batch_code::text = ANY($4::text[]))');
+    }
+
+    const courseConds = ['s.course_cd::text = $1::text'];
+    if (hasSaCourseCode) courseConds.push('sa.course_code::text = $1::text');
+    if (hasSaCourseId) courseConds.push('sa.course_id::text = $1::text');
+
+    const joinSecTable = hasStudSectionId && secCols.size > 0;
+    const studentQuery = `
+      SELECT * FROM (
+        SELECT DISTINCT ON (s.id)
+               s.id,
+               s.name AS stud_name,
+               s.registration_no AS stud_reg_no,
+               s.rollno AS stud_roll_no,
+               s.course_cd,
+               s.batch_cd,
+               s.batch_id,
+               s.photo_url,
+               ${hasStudBranchId ? 's.branch_id::text' : 'NULL::text'} AS branch_id,
+               ${hasStudDeptId ? 's.department_id::text' : 'NULL::text'} AS department_id,
+               ${hasStudSectionId ? 's.section_id::text' : 'NULL::text'} AS section_id,
+               ${hasSaCourseId ? 'sa.course_id::text' : 'NULL::text'} AS sa_course_id,
+               ${hasSaCourseCode ? 'sa.course_code::text' : 'NULL::text'} AS sa_course_code,
+               ${hasSaBranchId ? 'sa.branch_id::text' : 'NULL::text'} AS sa_branch_id,
+               ${hasSaBranchCode ? 'sa.branch_code::text' : 'NULL::text'} AS sa_branch_code,
+               ${hasSaBranchName ? 'sa.branch_name::text' : 'NULL::text'} AS sa_branch_name,
+               ${hasSaSectionId ? 'sa.section_id::text' : 'NULL::text'} AS sa_section_id,
+               ${joinSecTable ? 'sec.code::text' : 'NULL::text'} AS sec_code
+        FROM "${ctx.schema}".students s
+        ${hasSa ? `LEFT JOIN "${ctx.schema}".student_admissions sa ON sa.student_id::text = s.id::text` : ''}
+        ${joinSecTable ? `LEFT JOIN "${ctx.schema}".sections sec ON sec.id::text = ${hasSaSectionId ? 'COALESCE(s.section_id, sa.section_id)' : 's.section_id'}::text` : ''}
+        WHERE ($1::text IS NULL OR ${courseConds.join(' OR ')})
+          AND ($2::text IS NULL OR ${batchConds.join(' OR ')})
+          ${hasStudIsActive ? 'AND COALESCE(s.is_active, true) = true' : ''}
+        ORDER BY s.id
+      ) st
+      ORDER BY COALESCE(NULLIF(TRIM(st.stud_reg_no), ''), st.stud_roll_no) ASC, st.stud_name ASC
+    `;
+
+    const rawStudentRows = await this.queryInTenantWithRetry(
+      targetSlug,
+      studentQuery,
+      [ctx.courseFilter, ctx.batchFilter, ctx.matchedBatchIds, ctx.matchedBatchCodes],
+      'studentRows',
+    );
+
+    return this.filterCohortStudentRows(rawStudentRows, {
+      courseFilter: ctx.courseFilter,
+      branchFilter: ctx.branchFilter,
+      branchTargets: ctx.branchTargets,
+      deptLabels: ctx.deptLabels,
+      secFilter: ctx.secFilter,
+      matchedSectionIds: ctx.matchedSectionIds,
+      secTokens: ctx.secTokens,
+    });
+  }
+
+  private reconcileAttListWithPgRoster(attList: any[], studentRows: any[]): any[] {
+    if (!Array.isArray(attList) || attList.length === 0 || !Array.isArray(studentRows) || studentRows.length === 0) {
+      return attList;
+    }
+    const allowedKeys = new Set<string>();
+    for (const st of studentRows) {
+      const reg = String(st.stud_reg_no || '').trim().toLowerCase();
+      const roll = String(st.stud_roll_no || '').trim().toLowerCase();
+      if (reg) allowedKeys.add(reg);
+      if (roll) allowedKeys.add(roll);
+    }
+    if (allowedKeys.size === 0) return attList;
+
+    // Intersect remote SRMS rows against active ERP cohort roster so legacy dropouts / transferred students never inflate 127 -> 187.
+    const matched = attList.filter((stud: any) => {
+      const reg = String(stud.stud_reg_no || '').trim().toLowerCase();
+      const roll = String(stud.stud_roll_no || '').trim().toLowerCase();
+      return (reg && allowedKeys.has(reg)) || (roll && allowedKeys.has(roll));
+    });
+    return matched.length > 0 ? matched : attList;
+  }
+
+  async getAttendanceDateRange(
+    verifiedSlug: string,
+    user: JwtPayload | undefined,
+    params: Record<string, any>,
+  ) {
+    const colg_cd = params.colg_cd ?? 1;
+    const targetSlug = this.srmsMasterService.resolveScopedSlug(
+      verifiedSlug,
+      user,
+      String(colg_cd),
+      params.tenantSlug || params.tenant,
+    );
+    const ctx = await this.resolveAttendanceCohortContext(targetSlug, params);
+    const sessCols = ctx.schemaCols.get('attendance_sessions') || new Set<string>();
+
+    if (sessCols.size > 0) {
+      const filter = this.buildAttendanceSessionFilterSql(ctx, { includeSubFilter: true });
+      const hasTopic = filter.hasSessTopic;
+      const isSyncedExpr = hasTopic ? `COALESCE(sess.topic_covered, '') LIKE 'Synced Attendance%'` : 'false';
+      const isExcelExpr = hasTopic ? `COALESCE(sess.topic_covered, '') LIKE 'Excel Attendance Import%'` : 'false';
+      // Native UUID join prevents 160s+ sequential scans caused by casting uuid `session_id::text`.
+      const arSessionJoin = ctx.isArSessionUuid ? 'ar.session_id = f.id' : 'ar.session_id::text = f.id::text';
+
+      const rows = await this.tenantSchemaService
+        .queryInTenant(
+          targetSlug,
+          `WITH filtered AS (
+             SELECT sess.id,
+                    sess.session_date,
+                    ${hasTopic ? 'sess.topic_covered' : 'NULL::text AS topic_covered'},
+                    (${isSyncedExpr}) AS is_synced,
+                    (${isExcelExpr}) AS is_excel
+             FROM "${ctx.schema}".attendance_sessions sess
+             LEFT JOIN "${ctx.schema}".subjects sub ON sub.id::text = sess.subject_id::text
+             ${filter.hasSessTsJoin ? `LEFT JOIN "${ctx.schema}".timetable_slots ts ON ts.id::text = sess.timetable_slot_id::text` : ''}
+             ${filter.hasSessBatJoin ? `LEFT JOIN "${ctx.schema}".batches b ON b.id::text = sess.batch_id::text` : ''}
+             WHERE ${filter.whereSql}
+           ),
+           enriched AS (
+             SELECT f.*,
+                    EXISTS (SELECT 1 FROM "${ctx.schema}".attendance_records ar WHERE ${arSessionJoin}) AS has_rec,
+                    EXISTS (SELECT 1 FROM "${ctx.schema}".attendance_records ar WHERE ${arSessionJoin} AND ar.status IN ('PRESENT','LATE')) AS has_pres
+             FROM filtered f
+           )
+           SELECT
+             COUNT(*) FILTER (WHERE NOT is_synced AND has_rec)::int AS real_rec_cnt,
+             MIN(session_date::date) FILTER (WHERE NOT is_synced AND has_rec)::text AS min_real_rec_dt,
+             MAX(session_date::date) FILTER (WHERE NOT is_synced AND has_rec)::text AS max_real_rec_dt,
+             BOOL_OR(is_excel) FILTER (WHERE NOT is_synced AND has_rec) AS has_excel_rec,
+             COUNT(*) FILTER (WHERE NOT is_synced)::int AS real_any_cnt,
+             MIN(session_date::date) FILTER (WHERE NOT is_synced)::text AS min_real_any_dt,
+             MAX(session_date::date) FILTER (WHERE NOT is_synced)::text AS max_real_any_dt,
+             COUNT(*) FILTER (WHERE is_synced AND has_pres)::int AS synced_pres_cnt,
+             MIN(session_date::date) FILTER (WHERE is_synced AND has_pres)::text AS min_synced_dt,
+             MAX(session_date::date) FILTER (WHERE is_synced AND has_pres)::text AS max_synced_dt,
+             MIN(topic_covered) FILTER (WHERE is_synced AND has_pres) AS sample_synced_topic
+           FROM enriched`,
+          filter.params,
+        )
+        .catch(() => []);
+
+      const row = rows?.[0];
+      if (row) {
+        if (Number(row.real_rec_cnt || 0) > 0 && row.min_real_rec_dt && row.max_real_rec_dt) {
+          return {
+            success: true,
+            hasData: true,
+            minDate: row.min_real_rec_dt,
+            maxDate: row.max_real_rec_dt,
+            source: row.has_excel_rec ? 'EXCEL' : 'MANUAL',
+            sessionCount: Number(row.real_rec_cnt),
+          };
+        }
+        if (Number(row.real_any_cnt || 0) > 0 && row.min_real_any_dt && row.max_real_any_dt) {
+          return {
+            success: true,
+            hasData: true,
+            minDate: row.min_real_any_dt,
+            maxDate: row.max_real_any_dt,
+            source: 'MANUAL',
+            sessionCount: Number(row.real_any_cnt),
+          };
+        }
+        if (Number(row.synced_pres_cnt || 0) > 0) {
+          const topicMatch = String(row.sample_synced_topic || '').match(/(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})/);
+          const minDate = topicMatch?.[1] || row.min_synced_dt;
+          const maxDate = topicMatch?.[2] || row.max_synced_dt;
+          if (minDate && maxDate) {
+            return {
+              success: true,
+              hasData: true,
+              minDate,
+              maxDate,
+              source: 'SYNCED',
+              sessionCount: Number(row.synced_pres_cnt),
+            };
+          }
+        }
+      }
+    }
+
+    const tsCols = ctx.schemaCols.get('timetable_slots') || new Set<string>();
+    if (tsCols.size > 0 && tsCols.has('effective_from') && tsCols.has('effective_until')) {
+      const tsParams: any[] = [];
+      const pushTs = (val: any) => {
+        tsParams.push(val);
+        return `$${tsParams.length}`;
+      };
+      const tsWhere = ['ts.effective_from IS NOT NULL', 'ts.effective_until IS NOT NULL'];
+      if (ctx.courseFilter && tsCols.has('course_cd')) {
+        tsWhere.push(`ts.course_cd::text = ${pushTs(ctx.courseFilter)}::text`);
+      }
+      if (ctx.branchFilter && ctx.branchTargets.length > 0 && tsCols.has('branch_cd')) {
+        tsWhere.push(`ts.branch_cd::text = ANY(${pushTs(ctx.branchTargets)}::text[])`);
+      }
+      if (ctx.batchFilter) {
+        const bTargets = Array.from(new Set([ctx.batchFilter, ...ctx.matchedBatchCodes, ...ctx.matchedBatchIds]));
+        if (tsCols.has('batch_cd')) {
+          tsWhere.push(`ts.batch_cd::text = ANY(${pushTs(bTargets)}::text[])`);
+        }
+      }
+      if (ctx.semFilter && tsCols.has('semester')) {
+        tsWhere.push(`ts.semester::text = ${pushTs(ctx.semFilter)}::text`);
+      }
+      if (ctx.secTokens.length > 0 && tsCols.has('section')) {
+        tsWhere.push(`UPPER(TRIM(COALESCE(ts.section::text, ''))) = ANY(${pushTs(ctx.secTokens)}::text[])`);
+      }
+      const tsRows = await this.tenantSchemaService
+        .queryInTenant(
+          targetSlug,
+          `SELECT MIN(ts.effective_from::date)::text AS min_dt, MAX(ts.effective_until::date)::text AS max_dt, COUNT(*)::int AS cnt
+           FROM "${ctx.schema}".timetable_slots ts
+           WHERE ${tsWhere.join(' AND ')}`,
+          tsParams,
+        )
+        .catch(() => []);
+      if (Number(tsRows?.[0]?.cnt || 0) > 0 && tsRows[0].min_dt && tsRows[0].max_dt) {
+        return {
+          success: true,
+          hasData: true,
+          minDate: tsRows[0].min_dt,
+          maxDate: tsRows[0].max_dt,
+          source: 'SCHEDULE',
+          sessionCount: Number(tsRows[0].cnt),
+        };
+      }
+    }
+
+    return { success: true, hasData: false, minDate: null, maxDate: null, source: null, sessionCount: 0 };
+  }
+
   async getStudentAttendance(
     verifiedSlug: string,
     user: JwtPayload | undefined,
@@ -1253,11 +1873,6 @@ export class SrmsOperationsService {
     const section_cd = params.section_cd ?? null;
     const fdtRaw = params.fdt ?? '2026-07-01';
     const tdtRaw = params.tdt ?? '2026-07-31';
-    const rawSubCd = params.subject_cd ?? params.sub_cd ?? null;
-    const cleanSubCd =
-      rawSubCd && String(rawSubCd).toLowerCase() !== 'all' && String(rawSubCd).trim() !== ''
-        ? String(rawSubCd).trim()
-        : null;
 
     const normFdt = this.normalizeDateToIso(fdtRaw) || '2026-07-01';
     const normTdt = this.normalizeDateToIso(tdtRaw) || '2026-07-31';
@@ -1270,10 +1885,59 @@ export class SrmsOperationsService {
     const schema = `tenant_${targetSlug}`;
     const isSrms = isSrmsTenant(targetSlug);
 
+    const ctx = await this.resolveAttendanceCohortContext(targetSlug, params);
+    const {
+      courseFilter,
+      branchFilter,
+      batchFilter,
+      semFilter,
+      secNormalizedCode,
+      secTokens,
+      secFilter,
+      cleanSubCd,
+      schemaCols,
+      batchMatches,
+      matchedBatchIds,
+      matchedBatchCodes,
+      preferredDept,
+      branchTargets,
+    } = ctx;
+
+    const batCols = schemaCols.get('batches') || new Set<string>();
+    const sessCols = schemaCols.get('attendance_sessions') || new Set<string>();
+    const subCols = schemaCols.get('subjects') || new Set<string>();
+    const tsCols = schemaCols.get('timetable_slots') || new Set<string>();
+
+    const studentRows = await this.fetchPgCohortStudents(targetSlug, ctx);
+
+    // Check quickly via index-backed EXISTS if PostgreSQL already has uploaded/manual records for this cohort & window.
+    let pgHasRealAttendance = false;
+    if (sessCols.size > 0) {
+      const checkFilter = this.buildAttendanceSessionFilterSql(ctx, { fdt: normFdt, tdt: normTdt, includeSubFilter: true });
+      const checkTopic = checkFilter.hasSessTopic ? `AND COALESCE(sess.topic_covered, '') NOT LIKE 'Synced Attendance%'` : '';
+      const arSessJoin = ctx.isArSessionUuid ? 'ar.session_id = sess.id' : 'ar.session_id::text = sess.id::text';
+      const checkRows = await this.tenantSchemaService
+        .queryInTenant(
+          targetSlug,
+          `SELECT EXISTS (
+             SELECT 1
+             FROM "${schema}".attendance_sessions sess
+             LEFT JOIN "${schema}".subjects sub ON sub.id::text = sess.subject_id::text
+             ${checkFilter.hasSessTsJoin ? `LEFT JOIN "${schema}".timetable_slots ts ON ts.id::text = sess.timetable_slot_id::text` : ''}
+             ${checkFilter.hasSessBatJoin ? `LEFT JOIN "${schema}".batches b ON b.id::text = sess.batch_id::text` : ''}
+             WHERE ${checkFilter.whereSql} ${checkTopic}
+               AND EXISTS (SELECT 1 FROM "${schema}".attendance_records ar WHERE ${arSessJoin})
+           ) AS has_real`,
+          checkFilter.params,
+        )
+        .catch(() => []);
+      pgHasRealAttendance = Boolean(checkRows?.[0]?.has_real);
+    }
+
     let attList: any[] = [];
     let totList: any[] = [];
 
-    if (isSrms) {
+    if (isSrms && (params.forceSync === true || !pgHasRealAttendance)) {
       const [attRaw, totRaw] = await Promise.all([
         srmsPost('Student/Get_stud_att_with_subCd', {
           batch_cd: Number(batch_cd),
@@ -1292,14 +1956,28 @@ export class SrmsOperationsService {
           branch_cd: Number(branch_cd),
         }).catch(() => []),
       ]);
-      attList = Array.isArray(attRaw) ? attRaw : [];
+      attList = this.reconcileAttListWithPgRoster(Array.isArray(attRaw) ? attRaw : [], studentRows);
       totList = Array.isArray(totRaw) ? totRaw : [];
+
+      const srmsHasAnyPresent = attList.some(
+        (stud: any) =>
+          Array.isArray(stud?.subjects) &&
+          stud.subjects.some((sub: any) => {
+            const m = String(sub?.attendance || '').match(/(\d+)\/(\d+)/);
+            return m && parseInt(m[1], 10) > 0;
+          }),
+      );
+
+      // Never overwrite real PostgreSQL uploaded/manual records with stale 0/X zero summaries from legacy SRMS.
+      if (!srmsHasAnyPresent && pgHasRealAttendance) {
+        attList = [];
+      }
 
       const syncKey = `${targetSlug}:${course_cd}:${branch_cd}:${batch_cd}:${sem_cd}:${section_cd ?? 'all'}:${normFdt}:${normTdt}`;
       const lastSyncedAt = this.syncPersistCooldown.get(syncKey) || 0;
       const shouldPersistSync = Boolean(params.forceSync) || Date.now() - lastSyncedAt > 120000;
 
-      if (attList.length > 0 && shouldPersistSync) {
+      if (attList.length > 0 && srmsHasAnyPresent && !pgHasRealAttendance && shouldPersistSync) {
         this.syncPersistCooldown.set(syncKey, Date.now());
         this.persistSyncToDatabase(targetSlug, attList, {
           colg_cd,
@@ -1509,214 +2187,9 @@ export class SrmsOperationsService {
       }
     }
 
-    const courseFilter = this.normalizeCohortParam(course_cd);
-    const branchFilter = this.normalizeCohortParam(branch_cd);
-    const batchFilter = this.normalizeCohortParam(batch_cd);
-    const semFilter = this.normalizeCohortParam(sem_cd);
-    const { normalizedCode: secNormalizedCode, tokens: secTokens } = this.normalizeSectionFilter(section_cd);
-    const secFilter = secNormalizedCode || (secTokens.length > 0 ? secTokens[0] : null);
-
-    const schemaCols = await this.getSchemaColumnsMap(targetSlug, [
-      'students',
-      'batches',
-      'departments',
-      'sections',
-      'student_admissions',
-      'attendance_sessions',
-      'subjects',
-      'timetable_slots',
-    ]);
-    const studCols = schemaCols.get('students') || new Set<string>();
-    const batCols = schemaCols.get('batches') || new Set<string>();
-    const deptCols = schemaCols.get('departments') || new Set<string>();
-    const secCols = schemaCols.get('sections') || new Set<string>();
-    const saCols = schemaCols.get('student_admissions') || new Set<string>();
-    const sessCols = schemaCols.get('attendance_sessions') || new Set<string>();
-    const subCols = schemaCols.get('subjects') || new Set<string>();
-    const tsCols = schemaCols.get('timetable_slots') || new Set<string>();
-
-    // Scope batch lookup by course_cd so identical batch codes (e.g. '16') do not expand across unrelated courses' years.
-    let batchMatches: any[] = [];
-    if (batchFilter && batCols.size > 0) {
-      const hasBatchCd = batCols.has('batch_cd');
-      const hasBatchName = batCols.has('name');
-      const hasBatchCourseCd = batCols.has('course_cd');
-      const rawBatRows = await this.tenantSchemaService
-        .queryInTenant(
-          targetSlug,
-          `SELECT id, code, year${hasBatchCourseCd ? ', course_cd' : ''}${hasBatchCd ? ', batch_cd' : ''}${hasBatchName ? ', name' : ''}
-           FROM "${schema}".batches
-           WHERE (
-             id::text = $1::text
-             OR LOWER(code::text) = LOWER($1::text)
-             ${hasBatchCd ? 'OR LOWER(batch_cd::text) = LOWER($1::text)' : ''}
-             OR year::text = $1::text
-           )
-           ${hasBatchCourseCd ? 'AND ($2::text IS NULL OR course_cd::text = $2::text OR course_cd IS NULL)' : ''}`,
-          hasBatchCourseCd ? [batchFilter, courseFilter] : [batchFilter],
-        )
-        .catch(() => []);
-      const exactCourseBatches = courseFilter
-        ? rawBatRows.filter((b: any) => String(b.course_cd || '').trim() === courseFilter)
-        : [];
-      batchMatches = exactCourseBatches.length > 0 ? exactCourseBatches : rawBatRows;
-    }
-    const matchedBatchIds = Array.from(new Set(batchMatches.map((b: any) => String(b.id))));
-    const matchedBatchCodes = Array.from(
-      new Set(
-        batchMatches
-          .flatMap((b: any) => [b.code, b.batch_cd, b.year])
-          .filter(Boolean)
-          .map((v: any) => String(v).trim()),
-      ),
-    );
-
-    // Scope department/branch resolution by course_cd so code '1' resolves to e.g. '(CSE)' rather than other courses' branch '1'.
-    let deptMatches: any[] = [];
-    if (branchFilter && deptCols.size > 0) {
-      const hasDeptBranchCd = deptCols.has('branch_cd');
-      const hasDeptCourseCd = deptCols.has('course_cd');
-      const rawDeptRows = await this.tenantSchemaService
-        .queryInTenant(
-          targetSlug,
-          `SELECT id, code, name${hasDeptBranchCd ? ', branch_cd' : ''}${hasDeptCourseCd ? ', course_cd' : ''}
-           FROM "${schema}".departments
-           WHERE (
-             id::text = $1::text
-             OR LOWER(code::text) = LOWER($1::text)
-             ${hasDeptBranchCd ? 'OR LOWER(branch_cd::text) = LOWER($1::text)' : ''}
-           )
-           ${hasDeptCourseCd ? 'AND ($2::text IS NULL OR course_cd::text = $2::text OR course_cd IS NULL)' : ''}`,
-          hasDeptCourseCd ? [branchFilter, courseFilter] : [branchFilter],
-        )
-        .catch(() => []);
-      const exactCourseDepts = courseFilter
-        ? rawDeptRows.filter((d: any) => String(d.course_cd || '').trim() === courseFilter)
-        : [];
-      deptMatches = exactCourseDepts.length > 0 ? exactCourseDepts : rawDeptRows;
-    }
-    const preferredDept = deptMatches[0] || null;
-    const branchTargets = Array.from(
-      new Set(
-        [
-          branchFilter,
-          ...deptMatches.flatMap((d: any) => [d.id, d.code, d.branch_cd]),
-        ]
-          .filter(Boolean)
-          .map((v: any) => String(v).trim()),
-      ),
-    );
-    const deptLabels = deptMatches.map((d: any) => String(d.name || '').trim()).filter(Boolean);
-
-    let matchedSectionIds: string[] = [];
-    if (secFilter && secCols.size > 0) {
-      const secRows = await this.tenantSchemaService
-        .queryInTenant(
-          targetSlug,
-          `SELECT id, code, name
-           FROM "${schema}".sections
-           WHERE id::text = $1::text
-              OR UPPER(TRIM(COALESCE(code::text, ''))) = ANY($2::text[])
-              OR UPPER(TRIM(COALESCE(name::text, ''))) = ANY($2::text[])`,
-          [secFilter, secTokens],
-        )
-        .catch(() => []);
-      matchedSectionIds = secRows.map((r: any) => String(r.id));
-    }
-
-    const hasStudBranchId = studCols.has('branch_id');
-    const hasStudDeptId = studCols.has('department_id');
-    const hasStudSectionId = studCols.has('section_id');
-    const hasStudIsActive = studCols.has('is_active');
-    const hasSa = saCols.size > 0;
-    const hasSaCourseCode = saCols.has('course_code');
-    const hasSaCourseId = saCols.has('course_id');
-    const hasSaBranchId = saCols.has('branch_id');
-    const hasSaBranchCode = saCols.has('branch_code');
-    const hasSaBranchName = saCols.has('branch_name');
-    const hasSaBatchId = saCols.has('batch_id');
-    const hasSaBatchCode = saCols.has('batch_code');
-    const hasSaSectionId = saCols.has('section_id');
-
-    const batchConds = [
-      's.batch_id::text = $2::text',
-      's.batch_cd::text = $2::text',
-      '(array_length($3::text[], 1) > 0 AND (s.batch_id::text = ANY($3::text[]) OR s.batch_cd::text = ANY($4::text[])))',
-    ];
-    if (hasSaBatchId) {
-      batchConds.push('sa.batch_id::text = $2::text', '(array_length($3::text[], 1) > 0 AND sa.batch_id::text = ANY($3::text[]))');
-    }
-    if (hasSaBatchCode) {
-      batchConds.push('sa.batch_code::text = $2::text', '(array_length($4::text[], 1) > 0 AND sa.batch_code::text = ANY($4::text[]))');
-    }
-
-    const courseConds = ['s.course_cd::text = $1::text'];
-    if (hasSaCourseCode) courseConds.push('sa.course_code::text = $1::text');
-    if (hasSaCourseId) courseConds.push('sa.course_id::text = $1::text');
-
-    const joinSecTable = hasStudSectionId && secCols.size > 0;
-    const studentQuery = `
-      SELECT * FROM (
-        SELECT DISTINCT ON (s.id)
-               s.id,
-               s.name AS stud_name,
-               s.registration_no AS stud_reg_no,
-               s.rollno AS stud_roll_no,
-               s.course_cd,
-               s.batch_cd,
-               s.batch_id,
-               s.photo_url,
-               ${hasStudBranchId ? 's.branch_id::text' : 'NULL::text'} AS branch_id,
-               ${hasStudDeptId ? 's.department_id::text' : 'NULL::text'} AS department_id,
-               ${hasStudSectionId ? 's.section_id::text' : 'NULL::text'} AS section_id,
-               ${hasSaCourseId ? 'sa.course_id::text' : 'NULL::text'} AS sa_course_id,
-               ${hasSaCourseCode ? 'sa.course_code::text' : 'NULL::text'} AS sa_course_code,
-               ${hasSaBranchId ? 'sa.branch_id::text' : 'NULL::text'} AS sa_branch_id,
-               ${hasSaBranchCode ? 'sa.branch_code::text' : 'NULL::text'} AS sa_branch_code,
-               ${hasSaBranchName ? 'sa.branch_name::text' : 'NULL::text'} AS sa_branch_name,
-               ${hasSaSectionId ? 'sa.section_id::text' : 'NULL::text'} AS sa_section_id,
-               ${joinSecTable ? 'sec.code::text' : 'NULL::text'} AS sec_code
-        FROM "${schema}".students s
-        ${hasSa ? `LEFT JOIN "${schema}".student_admissions sa ON sa.student_id::text = s.id::text` : ''}
-        ${joinSecTable ? `LEFT JOIN "${schema}".sections sec ON sec.id::text = ${hasSaSectionId ? 'COALESCE(s.section_id, sa.section_id)' : 's.section_id'}::text` : ''}
-        WHERE ($1::text IS NULL OR ${courseConds.join(' OR ')})
-          AND ($2::text IS NULL OR ${batchConds.join(' OR ')})
-          ${hasStudIsActive ? 'AND COALESCE(s.is_active, true) = true' : ''}
-        ORDER BY s.id
-      ) st
-      ORDER BY COALESCE(NULLIF(TRIM(st.stud_reg_no), ''), st.stud_roll_no) ASC, st.stud_name ASC
-    `;
-
-    const rawStudentRows = await this.queryInTenantWithRetry(
-      targetSlug,
-      studentQuery,
-      [courseFilter, batchFilter, matchedBatchIds, matchedBatchCodes],
-      'studentRows',
-    );
-
-    const studentRows = this.filterCohortStudentRows(rawStudentRows, {
-      courseFilter,
-      branchFilter,
-      branchTargets,
-      deptLabels,
-      secFilter,
-      matchedSectionIds,
-      secTokens,
-    });
-
-    const hasSessCancelled = sessCols.has('is_cancelled');
-    const hasSessCourseCd = sessCols.has('course_cd');
-    const hasSessBranchCd = sessCols.has('branch_cd');
-    const hasSessBatchCd = sessCols.has('batch_cd');
-    const hasSessBatchId = sessCols.has('batch_id');
-    const hasSessSemCd = sessCols.has('sem_cd');
-    const hasSessSecCd = sessCols.has('section_cd');
-    const hasSessSlotId = sessCols.has('timetable_slot_id');
-    const hasSessTopic = sessCols.has('topic_covered');
     const hasSubCourseCd = subCols.has('course_cd');
     const hasSubBranchCd = subCols.has('branch_cd');
     const hasSubDeptId = subCols.has('department_id');
-    const hasSubAddInfo = subCols.has('sub_addinfo');
     const hasTs = tsCols.size > 0;
     const hasTsCourseCd = tsCols.has('course_cd');
     const hasTsBranchCd = tsCols.has('branch_cd');
@@ -1724,113 +2197,33 @@ export class SrmsOperationsService {
     const hasTsBatchId = tsCols.has('batch_id');
     const hasTsSem = tsCols.has('semester');
     const hasTsSec = tsCols.has('section');
-    const hasSessTsJoin = hasTs && hasSessSlotId;
-    const hasSessBatJoin = batCols.size > 0 && hasSessBatchId;
     const hasTsBatJoin = batCols.size > 0 && hasTsBatchId;
+    const hasSubAddInfo = subCols.has('sub_addinfo');
 
     let sessionRows: any[] = [];
     if (sessCols.size > 0) {
-      const sessParams: any[] = [normFdt, normTdt];
-      const pushSessParam = (val: any) => {
-        sessParams.push(val);
-        return `$${sessParams.length}`;
-      };
-      const sessWhere: string[] = [
-        ...(hasSessCancelled ? ['sess.is_cancelled = false'] : []),
-        'sess.session_date::date >= $1::date',
-        'sess.session_date::date <= $2::date',
-      ];
-
-      if (courseFilter) {
-        const pCourse = pushSessParam(courseFilter);
-        const conds: string[] = [];
-        if (hasSessCourseCd) conds.push(`sess.course_cd::text = ${pCourse}::text`);
-        if (hasSubCourseCd) conds.push(`sub.course_cd::text = ${pCourse}::text`);
-        if (hasSessTsJoin && hasTsCourseCd) conds.push(`ts.course_cd::text = ${pCourse}::text`);
-        if (hasSessBatJoin && batCols.has('course_cd')) conds.push(`b.course_cd::text = ${pCourse}::text`);
-        if (conds.length > 0) sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
-      if (branchFilter && branchTargets.length > 0) {
-        const pBranchArr = pushSessParam(branchTargets);
-        const conds: string[] = [];
-        if (hasSessBranchCd) conds.push(`sess.branch_cd::text = ANY(${pBranchArr}::text[])`);
-        if (hasSubBranchCd) conds.push(`sub.branch_cd::text = ANY(${pBranchArr}::text[])`);
-        if (hasSubDeptId) conds.push(`sub.department_id::text = ANY(${pBranchArr}::text[])`);
-        if (hasSessTsJoin && hasTsBranchCd) conds.push(`ts.branch_cd::text = ANY(${pBranchArr}::text[])`);
-        if (conds.length > 0) sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
-      if (batchFilter) {
-        const pBatch = pushSessParam(batchFilter);
-        const conds: string[] = [];
-        if (hasSessBatchCd) conds.push(`sess.batch_cd::text = ${pBatch}::text`);
-        if (hasSessBatchId) {
-          conds.push(`sess.batch_id::text = ${pBatch}::text`);
-          if (matchedBatchIds.length > 0) {
-            conds.push(`sess.batch_id::text = ANY(${pushSessParam(matchedBatchIds)}::text[])`);
-          }
-        }
-        if (hasSessBatJoin) {
-          if (matchedBatchCodes.length > 0) {
-            conds.push(`b.code::text = ANY(${pushSessParam(matchedBatchCodes)}::text[])`);
-          }
-          if (batCols.has('batch_cd')) conds.push(`b.batch_cd::text = ${pBatch}::text`);
-          conds.push(`b.code::text = ${pBatch}::text`);
-        }
-        if (hasSessTsJoin && hasTsBatchCd) conds.push(`ts.batch_cd::text = ${pBatch}::text`);
-        if (conds.length > 0) sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
-      if (semFilter) {
-        const pSem = pushSessParam(semFilter);
-        const conds: string[] = [];
-        if (hasSessSemCd) conds.push(`sess.sem_cd::text = ${pSem}::text`);
-        if (hasSessTsJoin && hasTsSem) conds.push(`ts.semester::text = ${pSem}::text`);
-        if (conds.length > 0) sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
-      if (secTokens.length > 0) {
-        const pSec = pushSessParam(secTokens);
-        const conds: string[] = [];
-        if (hasSessSecCd) conds.push(`UPPER(TRIM(COALESCE(sess.section_cd::text, ''))) = ANY(${pSec}::text[])`);
-        if (hasSessTsJoin && hasTsSec) conds.push(`UPPER(TRIM(COALESCE(ts.section::text, ''))) = ANY(${pSec}::text[])`);
-        if (conds.length > 0) sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
-      if (cleanSubCd) {
-        const pSub = pushSessParam(cleanSubCd);
-        const conds = [
-          `sub.code::text = ${pSub}::text`,
-          ...(hasSubAddInfo ? [`sub.sub_addinfo::text = ${pSub}::text`] : []),
-          `sess.subject_id::text = ${pSub}::text`,
-          `sub.name::text ILIKE '%' || ${pSub}::text || '%'`,
-          ...(hasSessTsJoin ? [`ts.topic::text ILIKE '%' || ${pSub}::text || '%'`] : []),
-          ...(hasSessTopic ? [`sess.topic_covered::text ILIKE '%' || ${pSub}::text || '%'`] : []),
-        ];
-        sessWhere.push(`(${conds.join(' OR ')})`);
-      }
-
+      const sessFilter = this.buildAttendanceSessionFilterSql(ctx, { fdt: normFdt, tdt: normTdt, includeSubFilter: true });
       sessionRows = await this.queryInTenantWithRetry(
         targetSlug,
         `SELECT sess.id AS session_id, sess.subject_id, sess.session_date,
-                  ${hasSessSlotId ? 'sess.timetable_slot_id' : 'NULL AS timetable_slot_id'},
-                  ${hasSessTopic ? 'sess.topic_covered' : 'NULL AS topic_covered'},
-                  ${hasSessCourseCd ? 'sess.course_cd' : 'NULL AS course_cd'},
-                  ${hasSessBranchCd ? 'sess.branch_cd' : 'NULL AS branch_cd'},
-                  ${hasSessBatchCd ? 'sess.batch_cd' : 'NULL AS batch_cd'},
-                  ${hasSessSemCd ? 'sess.sem_cd' : 'NULL AS sem_cd'},
-                  ${hasSessSecCd ? 'sess.section_cd' : 'NULL AS section_cd'},
-                  COALESCE(sub.code${hasSubAddInfo ? ', sub.sub_addinfo' : ''}${hasSessTsJoin ? ', ts.topic, ts.competency_codes' : ''}${hasSessTopic ? ', sess.topic_covered' : ''}, 'LEC') AS sub_cd,
-                  COALESCE(sub.name${hasSessTsJoin ? ', ts.topic, ts.description' : ''}${hasSessTopic ? ', sess.topic_covered' : ''}, 'Subject') AS sub_name,
-                  ${hasSubAddInfo ? 'sub.sub_addinfo' : 'NULL'} AS sub_addinfo,
-                  COALESCE(${hasSessSecCd ? 'sess.section_cd::text' : 'NULL'}${hasSessTsJoin && hasTsSec ? ', ts.section' : ''}, '1') AS resolved_section
+                  ${sessFilter.hasSessSlotId ? 'sess.timetable_slot_id' : 'NULL AS timetable_slot_id'},
+                  ${sessFilter.hasSessTopic ? 'sess.topic_covered' : 'NULL AS topic_covered'},
+                  ${sessFilter.hasSessCourseCd ? 'sess.course_cd' : 'NULL AS course_cd'},
+                  ${sessFilter.hasSessBranchCd ? 'sess.branch_cd' : 'NULL AS branch_cd'},
+                  ${sessFilter.hasSessBatchCd ? 'sess.batch_cd' : 'NULL AS batch_cd'},
+                  ${sessFilter.hasSessSemCd ? 'sess.sem_cd' : 'NULL AS sem_cd'},
+                  ${sessFilter.hasSessSecCd ? 'sess.section_cd' : 'NULL AS section_cd'},
+                  ${sessFilter.hasSessTopic ? `COALESCE(sess.topic_covered, '') LIKE 'Synced Attendance%'` : 'false'} AS is_synced,
+                  COALESCE(sub.code${sessFilter.hasSubAddInfo ? ', sub.sub_addinfo' : ''}${sessFilter.hasSessTsJoin ? ', ts.topic, ts.competency_codes' : ''}${sessFilter.hasSessTopic ? ', sess.topic_covered' : ''}, 'LEC') AS sub_cd,
+                  COALESCE(sub.name${sessFilter.hasSessTsJoin ? ', ts.topic, ts.description' : ''}${sessFilter.hasSessTopic ? ', sess.topic_covered' : ''}, 'Subject') AS sub_name,
+                  ${sessFilter.hasSubAddInfo ? 'sub.sub_addinfo' : 'NULL'} AS sub_addinfo,
+                  COALESCE(${sessFilter.hasSessSecCd ? 'sess.section_cd::text' : 'NULL'}${sessFilter.hasSessTsJoin && sessFilter.hasTsSec ? ', ts.section' : ''}, '1') AS resolved_section
            FROM "${schema}".attendance_sessions sess
            LEFT JOIN "${schema}".subjects sub ON sub.id::text = sess.subject_id::text
-           ${hasSessTsJoin ? `LEFT JOIN "${schema}".timetable_slots ts ON ts.id::text = sess.timetable_slot_id::text` : ''}
-           ${hasSessBatJoin ? `LEFT JOIN "${schema}".batches b ON b.id::text = sess.batch_id::text` : ''}
-           WHERE ${sessWhere.join(' AND ')}`,
-        sessParams,
+           ${sessFilter.hasSessTsJoin ? `LEFT JOIN "${schema}".timetable_slots ts ON ts.id::text = sess.timetable_slot_id::text` : ''}
+           ${sessFilter.hasSessBatJoin ? `LEFT JOIN "${schema}".batches b ON b.id::text = sess.batch_id::text` : ''}
+           WHERE ${sessFilter.whereSql}`,
+        sessFilter.params,
         'sessionRows',
       );
     }
@@ -1924,14 +2317,34 @@ export class SrmsOperationsService {
         .catch(() => []);
     }
 
+    const studentIds = studentRows.map((s: any) => String(s.id));
+    const hasRealNonSyncedSessions = sessionRows.some((s: any) => !s.is_synced);
+    const presentSyncedSessIds = new Set<string>();
+    if (!hasRealNonSyncedSessions && sessionRows.some((s: any) => s.is_synced) && studentIds.length > 0) {
+      const syncedIds = sessionRows.filter((s: any) => s.is_synced).map((s: any) => String(s.session_id));
+      const arSessFilter = ctx.isArSessionUuid ? 'ar.session_id = ANY($1::uuid[])' : 'ar.session_id::text = ANY($1::text[])';
+      const arStudFilter = ctx.isArStudentUuid ? 'ar.student_id = ANY($2::uuid[])' : 'ar.student_id::text = ANY($2::text[])';
+      const presRows = await this.queryInTenantWithRetry(
+        targetSlug,
+        `SELECT DISTINCT ar.session_id::text AS session_id FROM "${schema}".attendance_records ar WHERE ${arSessFilter} AND ${arStudFilter} AND ar.status IN ('PRESENT','LATE')`,
+        [syncedIds, studentIds],
+        'presentSyncedSessIds',
+      );
+      presRows.forEach((r: any) => presentSyncedSessIds.add(String(r.session_id)));
+    }
+    // Drop stale `Synced Attendance` summary shells whenever real lecture data exists or synced sessions have 0 present records.
+    const activeSessionRows = sessionRows.filter((s: any) =>
+      hasRealNonSyncedSessions ? !s.is_synced : !s.is_synced || presentSyncedSessIds.has(String(s.session_id)),
+    );
+
     const subjectMap = new Map<string, { sub_cd: string; sub_name: string; sub_addinfo?: string }>();
-    for (const entry of [...sessionRows, ...scheduledSlots]) {
-      const k = String(entry.sub_cd || entry.subject_id || entry.sub_name);
+    for (const entry of [...activeSessionRows, ...scheduledSlots]) {
+      const k = String(entry.sub_cd || entry.subject_id || entry.sub_name).trim();
       const distinctAddInfo = cleanSubjectAddInfo(entry.sub_addinfo, entry.sub_cd) || undefined;
       if (!subjectMap.has(k)) {
         subjectMap.set(k, {
-          sub_cd: String(entry.sub_cd || 'LEC'),
-          sub_name: String(entry.sub_name),
+          sub_cd: String(entry.sub_cd || 'LEC').trim(),
+          sub_name: String(entry.sub_name).trim(),
           ...(distinctAddInfo ? { sub_addinfo: distinctAddInfo } : {}),
         });
       } else if (distinctAddInfo && !subjectMap.get(k)!.sub_addinfo) {
@@ -1941,58 +2354,69 @@ export class SrmsOperationsService {
     const subjectList = Array.from(subjectMap.values());
     const subjectColumns = subjectList.map((s) => s.sub_name);
 
-    const studentIds = studentRows.map((s: any) => String(s.id));
-    const sessionIds = sessionRows.map((s: any) => String(s.session_id));
-    const recordRows =
-      studentIds.length > 0 && sessionIds.length > 0
-        ? await this.queryInTenantWithRetry(
-            targetSlug,
-            `SELECT ar.student_id, ar.session_id, ar.status FROM "${schema}".attendance_records ar WHERE ar.session_id::text = ANY($1::text[]) AND ar.student_id::text = ANY($2::text[])`,
-            [sessionIds, studentIds],
-            'recordRows',
-          )
-        : [];
+    const activeSessIds = activeSessionRows.map((s: any) => String(s.session_id));
+    const activeSubKeys = activeSessionRows.map((s: any) => String(s.sub_cd || s.subject_id || s.sub_name).trim());
+    const sessTypeCast = ctx.isArSessionUuid ? 'uuid' : 'text';
+    const arSessJoin = ctx.isArSessionUuid ? 'ar.session_id = m.sess_id' : 'ar.session_id::text = m.sess_id';
+    const arStudWhere = ctx.isArStudentUuid ? 'ar.student_id = ANY($3::uuid[])' : 'ar.student_id::text = ANY($3::text[])';
+    const hasBatName = batCols.has('name');
 
-    const instRow = await this.tenantSchemaService
-      .queryInTenant(targetSlug, `SELECT name FROM "${schema}".colleges WHERE colg_cd::text = $1::text OR code::text = $1::text OR id::text = $1::text LIMIT 1`, [String(colg_cd || '1')])
-      .catch(() => []);
+    // Aggregate present/total counts inside PostgreSQL over native indexes instead of streaming 50k+ rows over the network.
+    const [aggRows, instRow, courseRow, batchRow] = await Promise.all([
+      studentIds.length > 0 && activeSessIds.length > 0
+        ? this.queryInTenantWithRetry(
+          targetSlug,
+          `SELECT ar.student_id::text AS student_id,
+                    m.sub_key,
+                    COUNT(*)::int AS total_cnt,
+                    COUNT(*) FILTER (WHERE ar.status IN ('PRESENT', 'LATE'))::int AS present_cnt
+             FROM "${schema}".attendance_records ar
+             JOIN unnest($1::${sessTypeCast}[], $2::text[]) AS m(sess_id, sub_key) ON ${arSessJoin}
+             WHERE ${arStudWhere}
+             GROUP BY ar.student_id, m.sub_key`,
+          [activeSessIds, activeSubKeys, studentIds],
+          'aggAttendanceRows',
+        )
+        : Promise.resolve([]),
+      this.tenantSchemaService
+        .queryInTenant(targetSlug, `SELECT name FROM "${schema}".colleges WHERE colg_cd::text = $1::text OR code::text = $1::text OR id::text = $1::text LIMIT 1`, [String(colg_cd || '1')])
+        .catch(() => []),
+      courseFilter
+        ? this.tenantSchemaService.queryInTenant(targetSlug, `SELECT name FROM "${schema}".courses WHERE code::text = $1::text OR id::text = $1::text LIMIT 1`, [courseFilter]).catch(() => [])
+        : Promise.resolve([]),
+      batchMatches.length > 0
+        ? Promise.resolve(batchMatches)
+        : batchFilter && batCols.size > 0
+          ? this.tenantSchemaService
+            .queryInTenant(
+              targetSlug,
+              `SELECT ${hasBatName ? 'name' : 'code AS name'}, year FROM "${schema}".batches WHERE id::text = $1::text OR code::text = $1::text LIMIT 1`,
+              [batchFilter],
+            )
+            .catch(() => [])
+          : Promise.resolve([]),
+    ]);
+
     const dynamicColgName =
       instRow?.[0]?.name ||
       targetSlug
         .split('-')
         .map((w: string) => w.charAt(0).toUpperCase() + w.slice(1))
         .join(' ');
-    const courseRow = courseFilter
-      ? await this.tenantSchemaService.queryInTenant(targetSlug, `SELECT name FROM "${schema}".courses WHERE code::text = $1::text OR id::text = $1::text LIMIT 1`, [courseFilter]).catch(() => [])
-      : [];
     const dynamicCourseName = courseRow?.[0]?.name || (courseFilter ? `Course ${courseFilter}` : 'Course');
     const dynamicBranchName = preferredDept?.name || (branchFilter ? `Branch ${branchFilter}` : 'Department');
-    const hasBatName = batCols.has('name');
-    const batchRow = batchMatches.length > 0 ? batchMatches : (batchFilter && batCols.size > 0
-      ? await this.tenantSchemaService
-          .queryInTenant(
-            targetSlug,
-            `SELECT ${hasBatName ? 'name' : 'code AS name'}, year FROM "${schema}".batches WHERE id::text = $1::text OR code::text = $1::text LIMIT 1`,
-            [batchFilter],
-          )
-          .catch(() => [])
-      : []);
     const dynamicBatchName = batchRow?.[0]?.name || (batchRow?.[0]?.year ? `Batch ${batchRow[0].year}` : (batchFilter ? `Batch ${batchFilter}` : 'Batch'));
 
-    const sessMap = new Map<string, any>();
-    sessionRows.forEach((sess: any) => sessMap.set(String(sess.session_id), sess));
     const studentRecordMap = new Map<string, Map<string, { present: number; total: number }>>();
-    recordRows.forEach((r: any) => {
-      const sess = sessMap.get(String(r.session_id));
-      if (!sess) return;
+    aggRows.forEach((r: any) => {
       const sId = String(r.student_id);
-      const subKey = String(sess.sub_cd || sess.subject_id || sess.sub_name);
+      const subKey = String(r.sub_key || '').trim();
+      if (!subKey) return;
       if (!studentRecordMap.has(sId)) studentRecordMap.set(sId, new Map());
-      const m = studentRecordMap.get(sId)!;
-      if (!m.has(subKey)) m.set(subKey, { present: 0, total: 0 });
-      const stat = m.get(subKey)!;
-      stat.total += 1;
-      if (r.status === 'PRESENT' || r.status === 'LATE') stat.present += 1;
+      studentRecordMap.get(sId)!.set(subKey, {
+        present: Number(r.present_cnt || 0),
+        total: Number(r.total_cnt || 0),
+      });
     });
 
     const students = studentRows.map((stud: any, idx: number) => {

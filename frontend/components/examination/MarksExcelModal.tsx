@@ -63,10 +63,19 @@ interface MarksPreviewData {
   }>;
 }
 
+interface MarksExcelInitialFilters {
+  collegeSlug?: string;
+  courseCd?: string;
+  branchCd?: string;
+  batchCd?: string;
+  semester?: string;
+}
+
 interface MarksExcelModalProps {
   isOpen: boolean;
   onClose: () => void;
   onUploadSuccess?: (summary: any) => void;
+  initialFilters?: MarksExcelInitialFilters;
 }
 
 interface TheoryExamConfig {
@@ -140,6 +149,7 @@ export default function MarksExcelModal({
   isOpen,
   onClose,
   onUploadSuccess,
+  initialFilters,
 }: MarksExcelModalProps) {
   const [collegesList, setCollegesList] = useState<MasterOption[]>([]);
   const [coursesList, setCoursesList] = useState<MasterOption[]>([]);
@@ -166,6 +176,29 @@ export default function MarksExcelModal({
   const [practicalSearch, setPracticalSearch] = useState('');
   const theoryDropdownRef = useRef<HTMLDivElement | null>(null);
   const practicalDropdownRef = useRef<HTMLDivElement | null>(null);
+  const [coursesReadyFor, setCoursesReadyFor] = useState('');
+  const appliedInitialRef = useRef({
+    college: false,
+    course: false,
+    branch: false,
+    batch: false,
+    semester: false,
+  });
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewReqIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCoursesReadyFor('');
+      appliedInitialRef.current = {
+        college: false,
+        course: false,
+        branch: false,
+        batch: false,
+        semester: false,
+      };
+    }
+  }, [isOpen]);
 
   const [preview, setPreview] = useState<MarksPreviewData | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -281,7 +314,8 @@ export default function MarksExcelModal({
   useEffect(() => {
     if (!isOpen) return;
     const init = async () => {
-      const { slug, headers } = getAuth();
+      const targetCollege = String(initialFilters?.collegeSlug || '').trim().toLowerCase();
+      const { slug, headers } = getAuth(targetCollege || undefined);
       try {
         const res = await fetch(`/api/v1/college-master/colleges?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
         if (res && res.ok) {
@@ -294,12 +328,15 @@ export default function MarksExcelModal({
               raw: c,
             }));
             setCollegesList(mapped);
-            const match = mapped.find((c) => c.id.toLowerCase() === slug.toLowerCase() || c.code.toLowerCase() === slug.toLowerCase()) || mapped[0];
+            const preferKey = !appliedInitialRef.current.college && targetCollege ? targetCollege : slug.toLowerCase();
+            appliedInitialRef.current.college = true;
+            const match = mapped.find((c) => c.id.toLowerCase() === preferKey || c.code.toLowerCase() === preferKey) || mapped[0];
             setSelectedCollege(match.id);
             return;
           }
         }
       } catch {}
+      appliedInitialRef.current.college = true;
       setCollegesList([{ id: slug, code: slug, name: slug.toUpperCase() }]);
       setSelectedCollege(slug);
     };
@@ -309,6 +346,8 @@ export default function MarksExcelModal({
   // 2. Load Courses
   useEffect(() => {
     if (!isOpen || !selectedCollege) return;
+    setCoursesReadyFor('');
+    let cancelled = false;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rows: any[] = [];
@@ -318,6 +357,7 @@ export default function MarksExcelModal({
         const sRes = await fetch(`/api/srms/courses?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
         if (sRes && sRes.ok) rows = extractArr(await sRes.json());
       }
+      if (cancelled) return;
       const mapped = rows.map((c: any) => ({
         id: String(c.course_cd || c.code || c.id),
         code: String(c.course_cd || c.code || c.id),
@@ -325,18 +365,29 @@ export default function MarksExcelModal({
         raw: c,
       }));
       setCoursesList(mapped);
-      if (mapped.length > 0 && !mapped.some((m) => m.code === selectedCourse)) {
+      const initCourse = !appliedInitialRef.current.course ? String(initialFilters?.courseCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.course = true;
+      const initMatch = initCourse
+        ? mapped.find((m) => m.code.toLowerCase() === initCourse || m.id.toLowerCase() === initCourse)
+        : undefined;
+      if (initMatch) {
+        setSelectedCourse(initMatch.code);
+      } else if (mapped.length > 0 && !mapped.some((m) => m.code === selectedCourse)) {
         setSelectedCourse(mapped[0].code);
       } else if (mapped.length === 0) {
         setSelectedCourse('');
       }
+      setCoursesReadyFor(selectedCollege);
     };
     load();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, selectedCollege]);
 
   // 3. Load Branches
   useEffect(() => {
-    if (!isOpen || !selectedCollege) return;
+    if (!isOpen || !selectedCollege || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rawRows: any[] = [];
@@ -367,15 +418,31 @@ export default function MarksExcelModal({
         raw: b,
       }));
       setBranchesList(mapped);
-      if (mapped.length > 0) setSelectedBranch(mapped[0].id);
-      else setSelectedBranch('');
+      const initBranch = !appliedInitialRef.current.branch ? String(initialFilters?.branchCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.branch = true;
+      const normName = (v: string) => v.trim().replace(/^\((.+)\)$/, '$1').toLowerCase();
+      const initMatch = initBranch
+        ? mapped.find(
+            (m) =>
+              m.id.toLowerCase() === initBranch ||
+              m.code.toLowerCase() === initBranch ||
+              normName(m.name) === normName(initBranch),
+          )
+        : undefined;
+      if (initMatch) {
+        setSelectedBranch(initMatch.id);
+      } else if (mapped.length > 0) {
+        if (!mapped.some((m) => m.id === selectedBranch)) setSelectedBranch(mapped[0].id);
+      } else {
+        setSelectedBranch('');
+      }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 4. Load Batches (College -> Course -> Batches)
   useEffect(() => {
-    if (!isOpen || !selectedCollege || !selectedCourse) return;
+    if (!isOpen || !selectedCollege || !selectedCourse || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rows: any[] = [];
@@ -405,21 +472,30 @@ export default function MarksExcelModal({
         }
       }
       setBatchesList(mapped);
-      if (mapped.length > 0) {
+      const initBatch = !appliedInitialRef.current.batch ? String(initialFilters?.batchCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.batch = true;
+      const initMatch = initBatch
+        ? mapped.find((m) => m.code.toLowerCase() === initBatch || m.id.toLowerCase() === initBatch)
+        : undefined;
+      if (initMatch) {
+        setSelectedBatch(initMatch.code);
+      } else if (mapped.length > 0) {
         if (!mapped.some((m) => m.code === selectedBatch)) setSelectedBatch(mapped[0].code);
       } else {
         setSelectedBatch('ALL');
       }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 5. Load Semesters
   useEffect(() => {
-    if (!isOpen || !selectedCollege) return;
+    if (!isOpen || !selectedCollege || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       const res = await fetch(`/api/v1/college-master/professionals?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
+      const initSem = !appliedInitialRef.current.semester ? String(initialFilters?.semester || '').replace(/\D/g, '').trim() : '';
+      appliedInitialRef.current.semester = true;
       if (res && res.ok) {
         let rows = extractArr(await res.json());
         if (selectedCourse) {
@@ -438,15 +514,21 @@ export default function MarksExcelModal({
           }
           if (mapped.length > 0) {
             setSemestersList(mapped);
-            if (!mapped.some((m) => m.code === selectedSemester)) setSelectedSemester(mapped[0].code);
+            const initMatch = initSem ? mapped.find((m) => m.code === initSem) : undefined;
+            if (initMatch) setSelectedSemester(initMatch.code);
+            else if (!mapped.some((m) => m.code === selectedSemester)) setSelectedSemester(mapped[0].code);
             return;
           }
         }
       }
-      setSemestersList([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: String(n), code: String(n), name: `Semester ${n}` })));
+      const fallbackSems = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: String(n), code: String(n), name: `Semester ${n}` }));
+      setSemestersList(fallbackSems);
+      if (initSem && fallbackSems.some((m) => m.code === initSem)) {
+        setSelectedSemester(initSem);
+      }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 6. Load Sections
   useEffect(() => {
@@ -524,19 +606,31 @@ export default function MarksExcelModal({
 
   const fetchPreview = useCallback(async () => {
     if (!isOpen || !selectedCollege || !selectedCourse) return;
+    if (previewAbortRef.current) previewAbortRef.current.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const reqId = ++previewReqIdRef.current;
     setLoadingPreview(true);
     try {
       const { slug, headers } = getAuth(selectedCollege);
       const qp = buildMarksQueryParams(slug);
-      const res = await fetch(`/api/v1/exams/excel-marks-preview?${qp.toString()}`, { headers, cache: 'no-store' });
-      if (res.ok) {
+      const res = await fetch(`/api/v1/exams/excel-marks-preview?${qp.toString()}`, {
+        headers,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (res.ok && reqId === previewReqIdRef.current) {
         const json = await res.json();
         setPreview(json?.data ?? json);
       }
-    } catch {
-      setPreview(null);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && reqId === previewReqIdRef.current) {
+        setPreview(null);
+      }
     } finally {
-      setLoadingPreview(false);
+      if (reqId === previewReqIdRef.current) {
+        setLoadingPreview(false);
+      }
     }
   }, [isOpen, selectedCollege, selectedCourse, buildMarksQueryParams, getAuth]);
 

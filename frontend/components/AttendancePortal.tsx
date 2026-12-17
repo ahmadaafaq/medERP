@@ -144,7 +144,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.colg_cd || cached?.colgcd || '1');
-      } catch {}
+      } catch { }
     }
     return '1';
   });
@@ -154,7 +154,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.course_cd || cached?.courseCd || cached?.course_cd || '1');
-      } catch {}
+      } catch { }
     }
     return '1';
   });
@@ -164,7 +164,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.branch_cd || cached?.branchCd || cached?.branch_cd || '1');
-      } catch {}
+      } catch { }
     }
     return '1';
   });
@@ -174,7 +174,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.batch_cd || cached?.batchCd || cached?.batch_cd || '16');
-      } catch {}
+      } catch { }
     }
     return '16';
   });
@@ -184,7 +184,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.semester || p.current_semester || cached?.semester || '3');
-      } catch {}
+      } catch { }
     }
     return '3';
   });
@@ -253,7 +253,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.registration_no || cached?.registrationNo || cached?.registration_no || p.reg_no || '');
-      } catch {}
+      } catch { }
     }
     return '';
   });
@@ -263,7 +263,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(cached?.name || p.name || cached?.student_name || '');
-      } catch {}
+      } catch { }
     }
     return '';
   });
@@ -273,7 +273,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const cached = JSON.parse(localStorage.getItem('user') || '{}');
         const p = cached?.profile || cached || {};
         return String(p.rollno || cached?.rollno || '');
-      } catch {}
+      } catch { }
     }
     return '';
   });
@@ -284,6 +284,16 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
   // Active request sequence & AbortController to prevent out-of-order stale overrides
   const matrixReqSeqRef = useRef(0);
   const matrixAbortRef = useRef<AbortController | null>(null);
+  const [semesterDateRange, setSemesterDateRange] = useState<{
+    minDate: string | null;
+    maxDate: string | null;
+    hasData: boolean;
+    source: string | null;
+  }>({ minDate: null, maxDate: null, hasData: false, source: null });
+  const resolvedDateCohortRef = useRef<string>('');
+  const dateRangeAbortRef = useRef<AbortController | null>(null);
+  const latestFromDateRef = useRef<string>(fromDate);
+  const latestToDateRef = useRef<string>(toDate);
 
   // Drilldown Modal State
   const [activeDrilldown, setActiveDrilldown] = useState<ActiveDrilldown | null>(null);
@@ -307,8 +317,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         typeof window !== 'undefined'
           ? localStorage.getItem('colg_cd') || localStorage.getItem('colgCd') || (isSrmsTenant(userSlug) ? '1' : userSlug)
           : isSrmsTenant(userSlug)
-          ? '1'
-          : userSlug;
+            ? '1'
+            : userSlug;
       const roleVal =
         typeof window !== 'undefined'
           ? (localStorage.getItem('role') || localStorage.getItem('auth_role') || role || 'ADMIN').toUpperCase()
@@ -421,17 +431,131 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     }
   }, [isStudentRole, selectedCollege, selectedCourse]);
 
-  // Load Attendance data whenever filters, dates, or selection change
+  const activeCohortKey = `${userTenantSlug || ''}|${selectedCollege}|${selectedCourse}|${selectedBranch}|${selectedBatch}|${selectedSem}|${selectedSection}`;
+
+  useEffect(() => {
+    latestFromDateRef.current = fromDate;
+    latestToDateRef.current = toDate;
+  }, [fromDate, toDate]);
+
+  // 1. Auto-resolve uploaded/synced/marked attendance dates whenever semester, section, or cohort changes
   useEffect(() => {
     if (!selectedCollege || !selectedCourse || !selectedBranch || !selectedBatch || !selectedSem) return;
-    fetchLiveAttendanceMatrix();
+
+    if (dateRangeAbortRef.current) {
+      dateRangeAbortRef.current.abort();
+    }
+    if (matrixAbortRef.current) {
+      matrixAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    dateRangeAbortRef.current = controller;
+    const cohortSnapshot = activeCohortKey;
+    const slug = userTenantSlug || getTenantSlug();
+    const explicitParams = {
+      college: selectedCollege,
+      course: selectedCourse,
+      branch: selectedBranch,
+      batch: selectedBatch,
+      sem: selectedSem,
+      section: selectedSection,
+    };
+
+    resolvedDateCohortRef.current = '';
+    setLoadingMatrix(true);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 8000);
+
+    (async () => {
+      try {
+        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : '';
+        const qs = new URLSearchParams({
+          colg_cd: String(selectedCollege),
+          course_cd: String(selectedCourse),
+          branch_cd: String(selectedBranch),
+          batch_cd: String(selectedBatch),
+          sem_cd: String(selectedSem),
+          section_cd: selectedSection === 'all' ? '' : String(selectedSection),
+          tenantSlug: slug,
+        });
+        const res = await fetch(`/api/srms/attendance-date-range?${qs.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: {
+            'x-tenant-slug': slug,
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+        clearTimeout(timeoutId);
+        if (controller.signal.aborted || cohortSnapshot !== activeCohortKey) return;
+
+        if (res.ok) {
+          const json = await res.json();
+          if (controller.signal.aborted || cohortSnapshot !== activeCohortKey) return;
+          resolvedDateCohortRef.current = cohortSnapshot;
+
+          if (json?.success && json?.hasData && json?.minDate && json?.maxDate) {
+            setSemesterDateRange({
+              minDate: json.minDate,
+              maxDate: json.maxDate,
+              hasData: true,
+              source: json.source || null,
+            });
+            if (latestFromDateRef.current !== json.minDate || latestToDateRef.current !== json.maxDate) {
+              setFromDate(json.minDate);
+              setToDate(json.maxDate);
+              setCurrentPage(1);
+              return;
+            }
+            fetchLiveAttendanceMatrix({ ...explicitParams, fdt: json.minDate, tdt: json.maxDate });
+            setCurrentPage(1);
+            return;
+          }
+        }
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        if (err?.name === 'AbortError' && !timedOut) return;
+      }
+
+      clearTimeout(timeoutId);
+      if (controller.signal.aborted && !timedOut) return;
+      resolvedDateCohortRef.current = cohortSnapshot;
+      setSemesterDateRange({ minDate: null, maxDate: null, hasData: false, source: null });
+      fetchLiveAttendanceMatrix({ ...explicitParams, fdt: latestFromDateRef.current, tdt: latestToDateRef.current });
+      setCurrentPage(1);
+    })();
+
+    return () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [userTenantSlug, selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSem, selectedSection]);
+
+  // 2. Refilter attendance whenever the user selects custom calendar dates or quick date presets
+  useEffect(() => {
+    if (!selectedCollege || !selectedCourse || !selectedBranch || !selectedBatch || !selectedSem) return;
+    if (!fromDate || !toDate) return;
+    if (resolvedDateCohortRef.current !== activeCohortKey) return;
+    fetchLiveAttendanceMatrix({
+      college: selectedCollege,
+      course: selectedCourse,
+      branch: selectedBranch,
+      batch: selectedBatch,
+      sem: selectedSem,
+      section: selectedSection,
+      fdt: fromDate,
+      tdt: toDate,
+    });
     setCurrentPage(1);
     return () => {
       if (matrixAbortRef.current) {
         matrixAbortRef.current.abort();
       }
     };
-  }, [selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSem, selectedSection, fromDate, toDate]);
+  }, [fromDate, toDate]);
 
   useEffect(() => {
     if (selectedStudentUid || matrixStudents.length > 0) {
@@ -557,9 +681,9 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         const storedColgName =
           typeof window !== 'undefined'
             ? localStorage.getItem('college_name') ||
-              localStorage.getItem('tenantName') ||
-              localStorage.getItem('collegeName') ||
-              'Institution'
+            localStorage.getItem('tenantName') ||
+            localStorage.getItem('collegeName') ||
+            'Institution'
             : 'Institution';
         const defaultCol = [{ id: userColg, code: userColg, name: storedColgName }];
         setCollegesList(defaultCol);
@@ -1133,6 +1257,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
 
   // Quick Date Preset Helper
   const setQuickDatePreset = (preset: 'TODAY' | 'THIS_WEEK' | 'THIS_MONTH' | 'SEMESTER') => {
+    if (dateRangeAbortRef.current) {
+      dateRangeAbortRef.current.abort();
+    }
+    resolvedDateCohortRef.current = activeCohortKey;
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -1157,11 +1285,17 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
       setFromDate(firstDay);
       setToDate(lastDay);
     } else if (preset === 'SEMESTER') {
-      const firstDay = '2026-07-01';
-      const lastDayNum = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-      const lastDay = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(lastDayNum)}`;
-      setFromDate(firstDay);
-      setToDate(lastDay);
+      if (semesterDateRange.hasData && semesterDateRange.minDate && semesterDateRange.maxDate) {
+        setFromDate(semesterDateRange.minDate);
+        setToDate(semesterDateRange.maxDate);
+      } else {
+        const curMonth = now.getMonth() + 1;
+        const firstDay = curMonth >= 7 ? `${now.getFullYear()}-07-01` : `${now.getFullYear()}-01-01`;
+        const lastDayNum = new Date(now.getFullYear(), curMonth, 0).getDate();
+        const lastDay = `${now.getFullYear()}-${pad(curMonth)}-${pad(lastDayNum)}`;
+        setFromDate(firstDay);
+        setToDate(lastDay);
+      }
     }
   };
 
@@ -1185,9 +1319,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
       {/* Alert Banner */}
       {alertMessage && (
         <div
-          className={`p-3.5 rounded-2xl flex items-center justify-between shadow-lg text-xs font-bold animate-fadeIn ${
-            alertMessage.type === 'success' ? 'bg-emerald-500 text-white' : 'bg-rose-500 text-white'
-          }`}
+          className={`p-3.5 rounded-2xl flex items-center justify-between shadow-lg text-xs font-bold animate-fadeIn ${alertMessage.type === 'success' ? 'bg-emerald-500 text-white' : 'bg-rose-500 text-white'
+            }`}
         >
           <span>{alertMessage.text}</span>
           <button
@@ -1257,15 +1390,15 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
             isAdminUser
               ? '🏛️ Academic Hierarchy & Subject Filter (Admin All-Access)'
               : isHodUser
-              ? '🏛️ Department Academic Hierarchy & Faculty Scheduler Linker'
-              : '🏛️ Faculty Academic Hierarchy & Linked Subjects'
+                ? '🏛️ Department Academic Hierarchy & Faculty Scheduler Linker'
+                : '🏛️ Faculty Academic Hierarchy & Linked Subjects'
           }
           subtitle={
             isAdminUser
               ? 'College → Course → Branch → Batch → Semester → Section → Subject (All Permissions Enabled)'
               : isHodUser
-              ? 'Department Scope: Inspect department courses, batches, sections, and linked faculty subjects'
-              : 'Course & Subject Linker: Strictly scoped to your assigned academic timetable allocations'
+                ? 'Department Scope: Inspect department courses, batches, sections, and linked faculty subjects'
+                : 'Course & Subject Linker: Strictly scoped to your assigned academic timetable allocations'
           }
         />
 
@@ -1318,7 +1451,13 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                 <input
                   type="date"
                   value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    if (dateRangeAbortRef.current) {
+                      dateRangeAbortRef.current.abort();
+                    }
+                    resolvedDateCohortRef.current = activeCohortKey;
+                    setFromDate(e.target.value);
+                  }}
                   className="bg-[#F6F8FC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-1.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
                 />
               </div>
@@ -1330,7 +1469,13 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                 <input
                   type="date"
                   value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    if (dateRangeAbortRef.current) {
+                      dateRangeAbortRef.current.abort();
+                    }
+                    resolvedDateCohortRef.current = activeCohortKey;
+                    setToDate(e.target.value);
+                  }}
                   className="bg-[#F6F8FC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-1.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
                 />
               </div>
@@ -1361,11 +1506,30 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                 <button
                   type="button"
                   onClick={() => setQuickDatePreset('SEMESTER')}
+                  title={
+                    semesterDateRange.hasData && semesterDateRange.minDate && semesterDateRange.maxDate
+                      ? `Reset to uploaded/${semesterDateRange.source?.toLowerCase() || 'active'} semester span (${semesterDateRange.minDate} to ${semesterDateRange.maxDate})`
+                      : 'Reset to full semester range'
+                  }
                   className="px-2 py-1 text-[11px] font-bold rounded-lg text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
                 >
                   Full Sem
                 </button>
               </div>
+
+              {semesterDateRange.hasData && semesterDateRange.minDate && semesterDateRange.maxDate && (
+                <button
+                  type="button"
+                  onClick={() => setQuickDatePreset('SEMESTER')}
+                  title="Click to restore full detected attendance range for this semester & section"
+                  className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-[#5B4BFF] dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60 text-[10px] font-bold cursor-pointer whitespace-nowrap h-[34px] flex items-center gap-1"
+                >
+                  <span>🗓️ {semesterDateRange.source || 'DB'}:</span>
+                  <span>
+                    {semesterDateRange.minDate} → {semesterDateRange.maxDate}
+                  </span>
+                </button>
+              )}
 
               {/* Live Sync Button (Visible ONLY if tenant slug contains 'srms') */}
               {isSrms && (
@@ -1384,52 +1548,50 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
         </div>
       </div>
 
-        {/* View Mode Toggle */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-2 border-t border-[#E7EAF3] dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            {!isStudentRole && (
-              <button
-                type="button"
-                onClick={() => setViewMode('MATRIX')}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                  viewMode === 'MATRIX'
-                    ? 'bg-[#2D2575] text-white shadow-md'
-                    : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 border border-slate-200 dark:border-slate-700'
-                }`}
-              >
-                <span>📊</span>
-                <span>Section Attendance Matrix</span>
-              </button>
-            )}
+      {/* View Mode Toggle */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-2 border-t border-[#E7EAF3] dark:border-slate-800">
+        <div className="flex items-center gap-2">
+          {!isStudentRole && (
             <button
               type="button"
-              onClick={() => setViewMode('STUDENT')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${
-                viewMode === 'STUDENT'
-                  ? 'bg-[#F36C21] text-white shadow-md'
+              onClick={() => setViewMode('MATRIX')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${viewMode === 'MATRIX'
+                  ? 'bg-[#2D2575] text-white shadow-md'
                   : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 border border-slate-200 dark:border-slate-700'
-              }`}
+                }`}
             >
-              <span>👤</span>
-              <span>{isStudentRole ? 'My Attendance Ledger' : 'Student Detail Breakdown'}</span>
+              <span>📊</span>
+              <span>Section Attendance Matrix</span>
             </button>
-          </div>
-
-          {/* Quick Metrics Bar in Header */}
-          {viewMode === 'MATRIX' && !isStudentRole && (
-            <div className="flex items-center gap-2 text-[11px] font-bold">
-              <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[#5B4BFF] border border-indigo-200 dark:border-indigo-800">
-                Total: <strong>{summaryMetrics.total}</strong>
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 border border-emerald-200 dark:border-emerald-800">
-                Regular: <strong>{summaryMetrics.regular}</strong>
-              </span>
-              <span className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 border border-rose-200 dark:border-rose-800">
-                Defaulters: <strong>{summaryMetrics.defaulters}</strong>
-              </span>
-            </div>
           )}
+          <button
+            type="button"
+            onClick={() => setViewMode('STUDENT')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${viewMode === 'STUDENT'
+                ? 'bg-[#F36C21] text-white shadow-md'
+                : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 border border-slate-200 dark:border-slate-700'
+              }`}
+          >
+            <span>👤</span>
+            <span>{isStudentRole ? 'My Attendance Ledger' : 'Student Detail Breakdown'}</span>
+          </button>
         </div>
+
+        {/* Quick Metrics Bar in Header */}
+        {viewMode === 'MATRIX' && !isStudentRole && (
+          <div className="flex items-center gap-2 text-[11px] font-bold">
+            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[#5B4BFF] border border-indigo-200 dark:border-indigo-800">
+              Total: <strong>{summaryMetrics.total}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 border border-emerald-200 dark:border-emerald-800">
+              Regular: <strong>{summaryMetrics.regular}</strong>
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 border border-rose-200 dark:border-rose-800">
+              Defaulters: <strong>{summaryMetrics.defaulters}</strong>
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* ─── 2. SECTION ATTENDANCE MATRIX (High-Density Premium DataTable) ───────── */}
       {viewMode === 'MATRIX' && !isStudentRole && (
@@ -1469,11 +1631,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                     setStatusFilter('ALL');
                     setCurrentPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    statusFilter === 'ALL'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${statusFilter === 'ALL'
                       ? 'bg-white dark:bg-slate-700 text-[#1B1E28] dark:text-white shadow-xs'
                       : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
+                    }`}
                 >
                   All ({matrixStudents.length})
                 </button>
@@ -1483,11 +1644,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                     setStatusFilter('GOOD');
                     setCurrentPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    statusFilter === 'GOOD'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${statusFilter === 'GOOD'
                       ? 'bg-emerald-500 text-white shadow-xs'
                       : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                  }`}
+                    }`}
                 >
                   ≥ {attendancePolicy.min_theory_pct || 75}% ({summaryMetrics.regular})
                 </button>
@@ -1497,11 +1657,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                     setStatusFilter('DEFAULTER');
                     setCurrentPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                    statusFilter === 'DEFAULTER'
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${statusFilter === 'DEFAULTER'
                       ? 'bg-rose-500 text-white shadow-xs'
                       : 'text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                  }`}
+                    }`}
                 >
                   &lt; {attendancePolicy.min_theory_pct || 75}% ({summaryMetrics.defaulters})
                 </button>
@@ -1574,9 +1733,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                       {displayedSubjects.map((sub, idx) => (
                         <th
                           key={sub.sub_cd}
-                          className={`py-1.5 px-2 font-black uppercase text-center border-r border-slate-300 dark:border-slate-700 min-w-[110px] text-[10px] leading-tight ${
-                            subjectHeaderColors[idx % subjectHeaderColors.length]
-                          }`}
+                          className={`py-1.5 px-2 font-black uppercase text-center border-r border-slate-300 dark:border-slate-700 min-w-[110px] text-[10px] leading-tight ${subjectHeaderColors[idx % subjectHeaderColors.length]
+                            }`}
                         >
                           <div className="truncate max-w-[130px] font-extrabold">{sub.sub_name}</div>
                           <div className="text-[8.5px] opacity-90 font-mono">#{sub.sub_cd}</div>
@@ -1615,9 +1773,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                               />
                             ) : null}
                             <div
-                              className={`w-7 h-7 rounded-full bg-[#5B4BFF]/10 text-[#5B4BFF] dark:bg-indigo-900/40 dark:text-indigo-300 font-extrabold flex items-center justify-center text-[10px] shrink-0 border border-[#5B4BFF]/20 ${
-                                st.photo_url ? 'hidden' : ''
-                              }`}
+                              className={`w-7 h-7 rounded-full bg-[#5B4BFF]/10 text-[#5B4BFF] dark:bg-indigo-900/40 dark:text-indigo-300 font-extrabold flex items-center justify-center text-[10px] shrink-0 border border-[#5B4BFF]/20 ${st.photo_url ? 'hidden' : ''
+                                }`}
                             >
                               {st.name?.slice(0, 2)?.toUpperCase() || 'ST'}
                             </div>
@@ -1672,8 +1829,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                             pct >= 75
                               ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300'
                               : pct >= 50
-                              ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300'
-                              : 'bg-rose-50 hover:bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300';
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300';
 
                           return (
                             <td
@@ -1713,17 +1870,17 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                             const badgeCls = isEmptyTotal
                               ? 'bg-slate-100 text-slate-600 border border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                               : pctVal >= thresholdPct
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                              : pctVal >= 50
-                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                              : 'bg-rose-100 text-rose-800 border border-rose-300';
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : pctVal >= 50
+                                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                  : 'bg-rose-100 text-rose-800 border border-rose-300';
                             return (
                               <span className={`inline-block px-2 py-0.5 rounded font-black text-[10.5px] shadow-2xs ${badgeCls}`}>
                                 {hasSingleSubAtt
                                   ? `${st.attendance[displayedSubjects[0].sub_name]!.percentage.toFixed(2)}%`
                                   : displayedSubjects.length === 0
-                                  ? '—'
-                                  : st.TotalPresentPercentage}
+                                    ? '—'
+                                    : st.TotalPresentPercentage}
                               </span>
                             );
                           })()}
@@ -1776,11 +1933,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                             <button
                               type="button"
                               onClick={() => setCurrentPage(p)}
-                              className={`w-7 h-7 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                                currentPage === p
+                              className={`w-7 h-7 rounded-lg text-xs font-black transition-all cursor-pointer ${currentPage === p
                                   ? 'bg-[#5B4BFF] text-white shadow-xs'
                                   : 'bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100'
-                              }`}
+                                }`}
                             >
                               {p}
                             </button>
@@ -1902,11 +2058,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                             </h4>
                           </div>
                           <span
-                            className={`px-2 py-0.5 rounded-lg text-[9.5px] font-extrabold uppercase shrink-0 ${
-                              isDefaulter
+                            className={`px-2 py-0.5 rounded-lg text-[9.5px] font-extrabold uppercase shrink-0 ${isDefaulter
                                 ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-300'
                                 : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300'
-                            }`}
+                              }`}
                           >
                             {isDefaulter ? `⚠️ < ${attendancePolicy.min_theory_pct || 75}%` : '✅ Good'}
                           </span>
@@ -1927,9 +2082,8 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                         {/* Progress bar */}
                         <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
                           <div
-                            className={`h-full rounded-full ${
-                              pct >= 75 ? 'bg-[#00C48C]' : pct >= 50 ? 'bg-[#FFB020]' : 'bg-[#F04438]'
-                            }`}
+                            className={`h-full rounded-full ${pct >= 75 ? 'bg-[#00C48C]' : pct >= 50 ? 'bg-[#FFB020]' : 'bg-[#F04438]'
+                              }`}
                             style={{ width: `${Math.min(100, pct)}%` }}
                           />
                         </div>
@@ -2067,11 +2221,10 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
                             </td>
                             <td className="py-1.5 px-3 text-right">
                               <span
-                                className={`px-2.5 py-0.5 rounded-lg text-[10.5px] font-black uppercase inline-flex items-center gap-1 shadow-2xs ${
-                                  isPresent
+                                className={`px-2.5 py-0.5 rounded-lg text-[10.5px] font-black uppercase inline-flex items-center gap-1 shadow-2xs ${isPresent
                                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300'
                                     : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300'
-                                }`}
+                                  }`}
                               >
                                 <span>{isPresent ? '✓' : '✕'}</span>
                                 <span>{isPresent ? 'Present' : 'Absent'}</span>
