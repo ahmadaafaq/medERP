@@ -1247,7 +1247,7 @@ export default function AttendancePortal({ role = 'STUDENT' }: { role?: string }
     if (bat) setSelectedBatch(bat);
     if (sem) setSelectedSem(sem);
     setSelectedSection(sec);
-    if (sub) setSelectedSubjectFilter(sub);
+    setSelectedSubjectFilter(sub || 'all');
   };
 
   // Subject Filter Change (Subject Wise or All)

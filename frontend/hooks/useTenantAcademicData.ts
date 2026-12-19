@@ -523,7 +523,7 @@ export async function fetchSubjects(
           return {
             id: subCd || String(s.id || ''),
             code: subCd,
-            name: mstName ? `${subName} — ${mstName}` : subName,
+            name: mstName && mstName !== subName ? `${subName} — ${mstName}` : subName,
             sub_cd: subCd,
             sub_name: subName,
             mst_sub_name: mstName,

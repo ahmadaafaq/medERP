@@ -16,6 +16,7 @@ import {
 } from './srms-http.client';
 import { UserRole } from '../common/enums/role.enum';
 import { JwtPayload } from '../auth/strategies/jwt.strategy';
+import { classifySubjectShortTag } from '../common/utils/student-identifier.util';
 
 const COURSE_NAME_MAP: Record<string, string> = {
   '1': 'B.Tech (Bachelor of Technology)',
@@ -113,7 +114,7 @@ export class SrmsMasterService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly tenantSchemaService: TenantSchemaService,
     private readonly attendanceService: AttendanceService,
-  ) {}
+  ) { }
 
   public resolveScopedSlug(
     verifiedSlug: string,
@@ -270,7 +271,7 @@ export class SrmsMasterService {
                   `UPDATE "${schema}".colleges SET name = $1, code = $2, colg_cd = $2, slug = $3, domain = COALESCE(domain, $4), updated_at = NOW() WHERE id = $5`,
                   [name, cd, itemSlug, domain, existing[0].id],
                 )
-                .catch(() => {});
+                .catch(() => { });
             } else {
               await this.tenantSchemaService
                 .queryInTenant(
@@ -278,7 +279,7 @@ export class SrmsMasterService {
                   `INSERT INTO "${schema}".colleges (tenant_id, name, code, colg_cd, slug, domain, plan, primary_color, is_active) VALUES ($1, $2, $3, $3, $4, $5, 'enterprise', '#5B4BFF', true)`,
                   [meta?.id || null, name, cd, itemSlug, domain],
                 )
-                .catch(() => {});
+                .catch(() => { });
             }
           }
         }
@@ -304,7 +305,7 @@ export class SrmsMasterService {
               `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active) VALUES ($1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true)`,
               [meta?.id || null, cd, name, itemSlug, domain],
             )
-            .catch(() => {});
+            .catch(() => { });
         }
       } else {
         const cd = meta?.code || slug;
@@ -315,7 +316,7 @@ export class SrmsMasterService {
             `INSERT INTO "${schema}".colleges (tenant_id, code, colg_cd, name, slug, domain, plan, primary_color, is_active) VALUES ($1, $2, $2, $3, $4, $5, 'enterprise', '#5B4BFF', true)`,
             [meta?.id || null, cd, name, slug, `${slug}.mederp.app`],
           )
-          .catch(() => {});
+          .catch(() => { });
       }
     }
 
@@ -882,7 +883,7 @@ export class SrmsMasterService {
         dedup.sort((a, b) => a.sem_cd - b.sem_cd);
         if (dedup.length > 0) return dedup;
       }
-    } catch {}
+    } catch { }
 
     return this.generateDefaultSemesters(maxAllowed);
   }
@@ -1006,17 +1007,19 @@ export class SrmsMasterService {
           targetSlug,
           `SELECT DISTINCT ON (s.id)
              s.id,
-             COALESCE(s.code, s.subject_code, s.id::text)::text AS sub_cd,
+             COALESCE(s.code, s.id::text)::text AS sub_cd,
              s.name AS sub_name,
+             s.sub_addinfo,
              CASE
                WHEN f.name IS NOT NULL THEN s.name || ' (' || COALESCE(s.code, '') || ' - Linked: ' || f.name || ')'
                ELSE s.name || ' (' || COALESCE(s.code, '') || ')'
              END AS mst_sub_name,
-             COALESCE(s.code, s.subject_code, s.id::text)::text AS sub_addinfo,
              COALESCE(s.type, 'THEORY') AS type,
              s.course_cd,
              s.branch_cd,
              s.department_id,
+             s.batch_cd,
+             s.batch_id,
              s.semester,
              s.sem_cd,
              s.is_active,
@@ -1024,24 +1027,37 @@ export class SrmsMasterService {
            FROM "${schema}".subjects s
            LEFT JOIN "${schema}".faculty_subjects fs ON fs.subject_id::text = s.id::text AND fs.is_active = true
            LEFT JOIN "${schema}".faculty f ON f.id::text = fs.faculty_id::text
-           WHERE ($1 = '' OR s.course_cd::text = $1::text OR s.course_id::text = $1::text)
+           WHERE COALESCE(s.is_active, true) = true
+             AND ($1 = '' OR s.course_cd::text = $1::text)
              AND ($2 = '' OR s.branch_cd::text = $2::text OR s.department_id::text = $2::text)
              AND ($3 = '' OR s.semester::text = $3::text OR s.semester::text = ('Semester ' || $3) OR s.semester::text = ('Sem ' || $3) OR s.sem_cd::text = $3::text)
+             AND ($4 = '' OR NULLIF(TRIM(COALESCE(s.batch_cd::text, '')), '') IS NULL OR s.batch_cd::text = $4::text OR s.batch_id::text = $4::text)
            ORDER BY s.id, fs.created_at DESC`,
-          [cleanCourseCd, cleanBranchCd, cleanSemCd],
+          [cleanCourseCd, cleanBranchCd, cleanSemCd, cleanBatchCd],
         )
-        .catch(() => []);
+        .catch(() => [] as any[]);
 
       if (Array.isArray(linkedRows) && linkedRows.length > 0) {
-        return linkedRows.map((s) => ({
+        const anyHasBatch = linkedRows.some((r: any) => Boolean(r.batch_cd || r.batch_id));
+        const scopedLinked =
+          anyHasBatch && cleanBatchCd
+            ? linkedRows.filter(
+              (r: any) =>
+                String(r.batch_cd || '') === cleanBatchCd ||
+                String(r.batch_id || '') === cleanBatchCd ||
+                (!r.batch_cd && !r.batch_id),
+            )
+            : linkedRows;
+        return scopedLinked.map((s: any) => ({
+          id: s.id,
           colg_cd: Number(cleanColgCd) || 1,
           sub_cd: String(s.sub_cd || s.id),
           sub_name: s.sub_name,
-          mst_sub_name: s.mst_sub_name || `${s.sub_name} ${s.type || 'THEORY'}`,
+          mst_sub_name: s.mst_sub_name || s.sub_name,
           sub_addinfo: s.sub_addinfo || s.sub_cd,
           course_cd: Number(cleanCourseCd) || 1,
           branch_cd: Number(cleanBranchCd) || 1,
-          batch_cd: Number(cleanBatchCd) || 17,
+          batch_cd: Number(s.batch_cd || cleanBatchCd) || 17,
           sem_cd: Number(cleanSemCd) || 5,
           elective_flg: 0,
           active_flg: s.is_active ? 1 : 0,
@@ -1052,7 +1068,8 @@ export class SrmsMasterService {
           semester_name: String(cleanSemCd || s.semester || ''),
           ElectiveSts: 'N',
           ActiveSts: s.is_active ? 'Y' : 'N',
-          SubTyp: s.type || 'THEORY',
+          SubTyp: classifySubjectShortTag(s),
+          type: s.type || 'THEORY',
           faculty_name: s.faculty_name,
         }));
       }
@@ -1062,34 +1079,60 @@ export class SrmsMasterService {
           targetSlug,
           `SELECT DISTINCT
              s.id,
-             COALESCE(s.code, s.subject_code, s.id::text)::text AS sub_cd,
+             COALESCE(s.code, s.id::text)::text AS sub_cd,
              s.name AS sub_name,
+             s.sub_addinfo,
              COALESCE(s.type, 'THEORY') AS type,
              s.course_cd,
              s.branch_cd,
              s.department_id,
+             s.batch_cd,
+             s.batch_id,
              s.semester,
              s.sem_cd,
              s.is_active
            FROM "${schema}".subjects s
-           WHERE ($1 = '' OR s.course_cd::text = $1::text OR s.course_id::text = $1::text)
+           WHERE COALESCE(s.is_active, true) = true
+             AND ($1 = '' OR s.course_cd::text = $1::text)
              AND ($2 = '' OR s.branch_cd::text = $2::text OR s.department_id::text = $2::text)
              AND ($3 = '' OR s.semester::text = $3::text OR s.semester::text = ('Semester ' || $3) OR s.semester::text = ('Sem ' || $3) OR s.sem_cd::text = $3::text)
+             AND ($4 = '' OR NULLIF(TRIM(COALESCE(s.batch_cd::text, '')), '') IS NULL OR s.batch_cd::text = $4::text OR s.batch_id::text = $4::text)
            ORDER BY sub_name ASC`,
-          [cleanCourseCd, cleanBranchCd, cleanSemCd],
+          [cleanCourseCd, cleanBranchCd, cleanSemCd, cleanBatchCd],
         )
-        .catch(() => []);
+        .catch(() =>
+          this.tenantSchemaService
+            .queryInTenant<any>(
+              targetSlug,
+              `SELECT DISTINCT
+                 s.id,
+                 COALESCE(s.code, s.id::text)::text AS sub_cd,
+                 s.name AS sub_name,
+                 NULL::text AS sub_addinfo,
+                 COALESCE(s.type, 'THEORY') AS type,
+                 s.department_id,
+                 s.batch_id,
+                 s.is_active
+               FROM "${schema}".subjects s
+               WHERE COALESCE(s.is_active, true) = true
+                 AND ($1 = '' OR s.department_id::text = $1::text)
+               ORDER BY sub_name ASC`,
+              [String(params.branchcd || '').trim()],
+            )
+            .catch(() => []),
+        );
 
       if (Array.isArray(dbSubjects) && dbSubjects.length > 0) {
         return dbSubjects.map((s) => ({
+          id: s.id,
           colg_cd: Number(cleanColgCd) || 1,
           sub_cd: String(s.sub_cd || s.id),
           sub_name: s.sub_name,
-          mst_sub_name: `${s.sub_name} ${s.type || 'THEORY'}`,
-          sub_addinfo: s.sub_cd,
+          mst_sub_name: s.sub_name,
+          sub_addinfo: s.sub_addinfo || s.sub_cd,
           course_cd: Number(cleanCourseCd) || 1,
           branch_cd: Number(cleanBranchCd) || 1,
-          batch_cd: Number(cleanBatchCd) || 17,
+          batch_cd: Number(s.batch_cd || cleanBatchCd) || 17,
           sem_cd: Number(cleanSemCd) || 5,
           elective_flg: 0,
           active_flg: s.is_active ? 1 : 0,
@@ -1100,7 +1143,8 @@ export class SrmsMasterService {
           semester_name: String(cleanSemCd || s.semester || ''),
           ElectiveSts: 'N',
           ActiveSts: s.is_active ? 'Y' : 'N',
-          SubTyp: s.type || 'THEORY',
+          SubTyp: classifySubjectShortTag(s),
+          type: s.type || 'THEORY',
         }));
       }
     } catch (err: any) {

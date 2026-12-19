@@ -1,13 +1,25 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { formatSubjectHeaderLabel } from '@/lib/subject-label';
+
+type SubjectShortTag = 'TH' | 'PRAC' | 'VAL' | 'TUT';
 
 interface MasterOption {
   id: string;
   code: string;
   name: string;
   raw?: any;
+}
+
+interface SubjectItem {
+  id: string;
+  code: string;
+  sub_addinfo?: string;
+  name: string;
+  type?: string;
+  batch_cd?: string;
+  subCategory?: SubjectShortTag;
 }
 
 interface ExcelPreviewData {
@@ -19,7 +31,15 @@ interface ExcelPreviewData {
     sem_cd: string;
     sec_cd: string;
   };
-  subjects: Array<{ id: string; code: string; sub_addinfo?: string; name: string }>;
+  subjectTypeCounts?: {
+    ALL: number;
+    TH: number;
+    PRAC: number;
+    VAL: number;
+    TUT: number;
+  };
+  availableSubjects?: SubjectItem[];
+  subjects: SubjectItem[];
   students: Array<{
     sl_no: number;
     id: string;
@@ -41,11 +61,55 @@ interface ExcelPreviewData {
   }>;
 }
 
+interface AttendanceExcelInitialFilters {
+  collegeSlug?: string;
+  courseCd?: string;
+  branchCd?: string;
+  batchCd?: string;
+  semester?: string;
+  section?: string;
+}
+
 interface AttendanceExcelModalProps {
   isOpen: boolean;
   onClose: () => void;
   onUploadSuccess?: (summary: any) => void;
+  initialFilters?: AttendanceExcelInitialFilters;
 }
+
+const SUBJECT_TAG_META: Record<
+  SubjectShortTag,
+  { label: string; short: SubjectShortTag; pillCls: string; chipCls: string; activeTabCls: string }
+> = {
+  TH: {
+    label: 'Theory',
+    short: 'TH',
+    pillCls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200 border-indigo-200 dark:border-indigo-700',
+    chipCls: 'bg-indigo-50 text-[#2D2575] dark:bg-indigo-950/60 dark:text-indigo-200 border-indigo-200 dark:border-indigo-800',
+    activeTabCls: 'bg-[#5B4BFF] text-white border-transparent shadow-xs',
+  },
+  PRAC: {
+    label: 'Practical',
+    short: 'PRAC',
+    pillCls: 'bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200 border-teal-200 dark:border-teal-700',
+    chipCls: 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200 border-teal-200 dark:border-teal-800',
+    activeTabCls: 'bg-teal-600 text-white border-transparent shadow-xs',
+  },
+  VAL: {
+    label: 'Value Addition',
+    short: 'VAL',
+    pillCls: 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 border-amber-200 dark:border-amber-700',
+    chipCls: 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200 border-amber-200 dark:border-amber-800',
+    activeTabCls: 'bg-[#F36C21] text-white border-transparent shadow-xs',
+  },
+  TUT: {
+    label: 'Tutorial',
+    short: 'TUT',
+    pillCls: 'bg-sky-100 text-sky-800 dark:bg-sky-900/60 dark:text-sky-200 border-sky-200 dark:border-sky-700',
+    chipCls: 'bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200 border-sky-200 dark:border-sky-800',
+    activeTabCls: 'bg-sky-600 text-white border-transparent shadow-xs',
+  },
+};
 
 const extractArr = (json: any): any[] => {
   if (Array.isArray(json)) return json;
@@ -58,6 +122,7 @@ export default function AttendanceExcelModal({
   isOpen,
   onClose,
   onUploadSuccess,
+  initialFilters,
 }: AttendanceExcelModalProps) {
   const [collegesList, setCollegesList] = useState<MasterOption[]>([]);
   const [coursesList, setCoursesList] = useState<MasterOption[]>([]);
@@ -81,12 +146,68 @@ export default function AttendanceExcelModal({
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
 
+  // Subject Master picker & filter state (TH, PRAC, VAL, TUT)
+  const [activeTypeFilter, setActiveTypeFilter] = useState<'ALL' | SubjectShortTag>('ALL');
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+  const [selectionModified, setSelectionModified] = useState(false);
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [subjectDropdownOpen, setSubjectDropdownOpen] = useState(false);
+  const subjectDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  const [coursesReadyFor, setCoursesReadyFor] = useState('');
+  const appliedInitialRef = useRef({
+    college: false,
+    course: false,
+    branch: false,
+    batch: false,
+    semester: false,
+    section: false,
+  });
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewReqIdRef = useRef(0);
+  const cohortKey = `${selectedCollege}|${selectedCourse}|${selectedBranch}|${selectedBatch}|${selectedSemester}`;
+  const lastCohortInitRef = useRef('');
+
   const [preview, setPreview] = useState<ExcelPreviewData | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (subjectDropdownRef.current && !subjectDropdownRef.current.contains(e.target as Node)) {
+        setSubjectDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCoursesReadyFor('');
+      appliedInitialRef.current = {
+        college: false,
+        course: false,
+        branch: false,
+        batch: false,
+        semester: false,
+        section: false,
+      };
+      lastCohortInitRef.current = '';
+    }
+  }, [isOpen]);
+
+  // Reset subject selection cleanly whenever academic hierarchy changes
+  useEffect(() => {
+    setSelectedSubjectIds([]);
+    setSelectionModified(false);
+    setActiveTypeFilter('ALL');
+    setSubjectSearch('');
+    lastCohortInitRef.current = '';
+  }, [selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSemester]);
 
   const getAuth = useCallback((overrideSlug?: string) => {
     const defSlug = (
@@ -107,7 +228,8 @@ export default function AttendanceExcelModal({
   useEffect(() => {
     if (!isOpen) return;
     const init = async () => {
-      const { slug, headers } = getAuth();
+      const targetCollege = String(initialFilters?.collegeSlug || '').trim().toLowerCase();
+      const { slug, headers } = getAuth(targetCollege || undefined);
       try {
         const res = await fetch(`/api/v1/college-master/colleges?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
         if (res && res.ok) {
@@ -120,12 +242,15 @@ export default function AttendanceExcelModal({
               raw: c,
             }));
             setCollegesList(mapped);
-            const match = mapped.find(c => c.id.toLowerCase() === slug.toLowerCase() || c.code.toLowerCase() === slug.toLowerCase()) || mapped[0];
+            const preferKey = !appliedInitialRef.current.college && targetCollege ? targetCollege : slug.toLowerCase();
+            appliedInitialRef.current.college = true;
+            const match = mapped.find(c => c.id.toLowerCase() === preferKey || c.code.toLowerCase() === preferKey) || mapped[0];
             setSelectedCollege(match.id);
             return;
           }
         }
       } catch {}
+      appliedInitialRef.current.college = true;
       setCollegesList([{ id: slug, code: slug, name: slug.toUpperCase() }]);
       setSelectedCollege(slug);
     };
@@ -135,6 +260,8 @@ export default function AttendanceExcelModal({
   // 2. Load Courses
   useEffect(() => {
     if (!isOpen || !selectedCollege) return;
+    setCoursesReadyFor('');
+    let cancelled = false;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rows: any[] = [];
@@ -144,6 +271,7 @@ export default function AttendanceExcelModal({
         const sRes = await fetch(`/api/srms/courses?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
         if (sRes && sRes.ok) rows = extractArr(await sRes.json());
       }
+      if (cancelled) return;
       const mapped = rows.map((c: any) => ({
         id: String(c.course_cd || c.code || c.id),
         code: String(c.course_cd || c.code || c.id),
@@ -151,18 +279,29 @@ export default function AttendanceExcelModal({
         raw: c,
       }));
       setCoursesList(mapped);
-      if (mapped.length > 0 && !mapped.some(m => m.code === selectedCourse)) {
+      const initCourse = !appliedInitialRef.current.course ? String(initialFilters?.courseCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.course = true;
+      const initMatch = initCourse
+        ? mapped.find(m => m.code.toLowerCase() === initCourse || m.id.toLowerCase() === initCourse)
+        : undefined;
+      if (initMatch) {
+        setSelectedCourse(initMatch.code);
+      } else if (mapped.length > 0 && !mapped.some(m => m.code === selectedCourse)) {
         setSelectedCourse(mapped[0].code);
       } else if (mapped.length === 0) {
         setSelectedCourse('');
       }
+      setCoursesReadyFor(selectedCollege);
     };
     load();
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, selectedCollege]);
 
   // 3. Load Branches
   useEffect(() => {
-    if (!isOpen || !selectedCollege) return;
+    if (!isOpen || !selectedCollege || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rawRows: any[] = [];
@@ -193,15 +332,31 @@ export default function AttendanceExcelModal({
         raw: b,
       }));
       setBranchesList(mapped);
-      if (mapped.length > 0) setSelectedBranch(mapped[0].id);
-      else setSelectedBranch('');
+      const initBranch = !appliedInitialRef.current.branch ? String(initialFilters?.branchCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.branch = true;
+      const normName = (v: string) => v.trim().replace(/^\((.+)\)$/, '$1').toLowerCase();
+      const initMatch = initBranch
+        ? mapped.find(
+            m =>
+              m.id.toLowerCase() === initBranch ||
+              m.code.toLowerCase() === initBranch ||
+              normName(m.name) === normName(initBranch),
+          )
+        : undefined;
+      if (initMatch) {
+        setSelectedBranch(initMatch.id);
+      } else if (mapped.length > 0) {
+        if (!mapped.some(m => m.id === selectedBranch)) setSelectedBranch(mapped[0].id);
+      } else {
+        setSelectedBranch('');
+      }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 4. Load Batches (College -> Course -> Batches)
   useEffect(() => {
-    if (!isOpen || !selectedCollege || !selectedCourse) return;
+    if (!isOpen || !selectedCollege || !selectedCourse || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       let rows: any[] = [];
@@ -238,7 +393,14 @@ export default function AttendanceExcelModal({
         }
       }
       setBatchesList(mapped);
-      if (mapped.length > 0) {
+      const initBatch = !appliedInitialRef.current.batch ? String(initialFilters?.batchCd || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.batch = true;
+      const initMatch = initBatch
+        ? mapped.find(m => m.code.toLowerCase() === initBatch || m.id.toLowerCase() === initBatch)
+        : undefined;
+      if (initMatch) {
+        setSelectedBatch(initMatch.code);
+      } else if (mapped.length > 0) {
         if (!mapped.some(m => m.code === selectedBatch)) {
           setSelectedBatch(mapped[0].code);
         }
@@ -247,14 +409,16 @@ export default function AttendanceExcelModal({
       }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 5. Load Semesters
   useEffect(() => {
-    if (!isOpen || !selectedCollege) return;
+    if (!isOpen || !selectedCollege || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       const res = await fetch(`/api/v1/college-master/professionals?tenant=${encodeURIComponent(slug)}`, { headers, cache: 'no-store' }).catch(() => null);
+      const initSem = !appliedInitialRef.current.semester ? String(initialFilters?.semester || '').replace(/\D/g, '').trim() : '';
+      appliedInitialRef.current.semester = true;
       if (res && res.ok) {
         let rows = extractArr(await res.json());
         if (selectedCourse) {
@@ -272,20 +436,27 @@ export default function AttendanceExcelModal({
             }
           }
           setSemestersList(mapped);
-          if (mapped.length > 0 && !mapped.some(m => m.code === selectedSemester)) {
+          const initMatch = initSem ? mapped.find(m => m.code === initSem) : undefined;
+          if (initMatch) {
+            setSelectedSemester(initMatch.code);
+          } else if (mapped.length > 0 && !mapped.some(m => m.code === selectedSemester)) {
             setSelectedSemester(mapped[0].code);
           }
           return;
         }
       }
-      setSemestersList([1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: String(n), code: String(n), name: `Semester ${n}` })));
+      const fallbackSems = [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ id: String(n), code: String(n), name: `Semester ${n}` }));
+      setSemestersList(fallbackSems);
+      if (initSem && fallbackSems.some(m => m.code === initSem)) {
+        setSelectedSemester(initSem);
+      }
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse]);
+  }, [isOpen, selectedCollege, selectedCourse, coursesReadyFor]);
 
   // 6. Load Sections
   useEffect(() => {
-    if (!isOpen || !selectedCollege) return;
+    if (!isOpen || !selectedCollege || coursesReadyFor !== selectedCollege) return;
     const load = async () => {
       const { slug, headers } = getAuth(selectedCollege);
       const qp = new URLSearchParams({ tenant: slug });
@@ -294,6 +465,8 @@ export default function AttendanceExcelModal({
       if (selectedBatch) qp.set('batchId', selectedBatch);
       if (selectedSemester) qp.set('semester', selectedSemester);
       const res = await fetch(`/api/v1/college-master/sections?${qp.toString()}`, { headers, cache: 'no-store' }).catch(() => null);
+      const initSec = !appliedInitialRef.current.section ? String(initialFilters?.section || '').trim().toLowerCase() : '';
+      appliedInitialRef.current.section = true;
       if (res && res.ok) {
         const rows = extractArr(await res.json());
         if (rows.length > 0) {
@@ -307,7 +480,12 @@ export default function AttendanceExcelModal({
             }
           }
           setSectionsList(mapped);
-          if (!mapped.some(m => m.code === selectedSection)) {
+          const initMatch = initSec
+            ? mapped.find(m => m.code.toLowerCase() === initSec || m.id.toLowerCase() === initSec)
+            : undefined;
+          if (initMatch) {
+            setSelectedSection(initMatch.code);
+          } else if (!mapped.some(m => m.code === selectedSection)) {
             setSelectedSection('ALL');
           }
           return;
@@ -317,18 +495,14 @@ export default function AttendanceExcelModal({
         { id: 'ALL', code: 'ALL', name: 'All Sections' },
         { id: '1', code: '1', name: 'Section 1' },
       ]);
-      setSelectedSection('ALL');
+      setSelectedSection(initSec === '1' ? '1' : 'ALL');
     };
     load();
-  }, [isOpen, selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSemester]);
+  }, [isOpen, selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSemester, coursesReadyFor]);
 
-  // 7. Fetch Live Excel Format Preview
-  const fetchPreview = useCallback(async () => {
-    if (!isOpen || !selectedCollege || !selectedCourse) return;
-    setLoadingPreview(true);
-    setFeedback(null);
-    try {
-      const { slug, headers } = getAuth(selectedCollege);
+  // 7. Build Query Params & Fetch Live Excel Format Preview
+  const buildAttendanceQueryParams = useCallback(
+    (slug: string, includeDates = true) => {
       const colObj = collegesList.find(c => c.id === selectedCollege);
       const qp = new URLSearchParams({
         tenant: slug,
@@ -338,24 +512,117 @@ export default function AttendanceExcelModal({
         batchId: selectedBatch,
         semester: selectedSemester,
         section: selectedSection,
-        fromDate,
-        toDate,
       });
-      const res = await fetch(`/api/v1/attendance/excel-preview?${qp.toString()}`, { headers, cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        setPreview(json?.data ?? json);
+      if (selectionModified) {
+        qp.set('hasSubjectSelection', 'true');
+        qp.set('subjectIds', selectedSubjectIds.join(','));
       }
-    } catch {
-      setPreview(null);
+      if (includeDates) {
+        qp.set('fromDate', fromDate);
+        qp.set('toDate', toDate);
+      }
+      return qp;
+    },
+    [
+      collegesList,
+      selectedCollege,
+      selectedCourse,
+      selectedBranch,
+      selectedBatch,
+      selectedSemester,
+      selectedSection,
+      selectionModified,
+      selectedSubjectIds,
+      fromDate,
+      toDate,
+    ],
+  );
+
+  const fetchPreview = useCallback(async () => {
+    if (!isOpen || !selectedCollege || !selectedCourse) return;
+    if (previewAbortRef.current) previewAbortRef.current.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const reqId = ++previewReqIdRef.current;
+    setLoadingPreview(true);
+    setFeedback(null);
+    try {
+      const { slug, headers } = getAuth(selectedCollege);
+      const qp = buildAttendanceQueryParams(slug, true);
+      const res = await fetch(`/api/v1/attendance/excel-preview?${qp.toString()}`, {
+        headers,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (res.ok && reqId === previewReqIdRef.current) {
+        const json = await res.json();
+        const data: ExcelPreviewData = json?.data ?? json;
+        setPreview(data);
+        if (lastCohortInitRef.current !== cohortKey) {
+          lastCohortInitRef.current = cohortKey;
+          const avail = Array.isArray(data?.availableSubjects) ? data.availableSubjects : data?.subjects || [];
+          setSelectedSubjectIds(avail.map(s => String(s.id)));
+        }
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && reqId === previewReqIdRef.current) {
+        setPreview(null);
+      }
     } finally {
-      setLoadingPreview(false);
+      if (reqId === previewReqIdRef.current) {
+        setLoadingPreview(false);
+      }
     }
-  }, [isOpen, selectedCollege, selectedCourse, selectedBranch, selectedBatch, selectedSemester, selectedSection, fromDate, toDate, collegesList, getAuth]);
+  }, [isOpen, selectedCollege, selectedCourse, buildAttendanceQueryParams, cohortKey, getAuth]);
 
   useEffect(() => {
     fetchPreview();
   }, [fetchPreview]);
+
+  const availableSubjects = useMemo<SubjectItem[]>(
+    () => preview?.availableSubjects || preview?.subjects || [],
+    [preview?.availableSubjects, preview?.subjects],
+  );
+
+  const typeCounts = useMemo(() => {
+    if (preview?.subjectTypeCounts) return preview.subjectTypeCounts;
+    return {
+      ALL: availableSubjects.length,
+      TH: availableSubjects.filter(s => (s.subCategory || 'TH') === 'TH').length,
+      PRAC: availableSubjects.filter(s => s.subCategory === 'PRAC').length,
+      VAL: availableSubjects.filter(s => s.subCategory === 'VAL').length,
+      TUT: availableSubjects.filter(s => s.subCategory === 'TUT').length,
+    };
+  }, [preview?.subjectTypeCounts, availableSubjects]);
+
+  const filteredDropdownSubjects = useMemo(() => {
+    const q = subjectSearch.trim().toLowerCase();
+    return availableSubjects.filter(s => {
+      const tag = s.subCategory || 'TH';
+      if (activeTypeFilter !== 'ALL' && tag !== activeTypeFilter) return false;
+      if (!q) return true;
+      return `${s.name} ${s.code} ${s.sub_addinfo || ''} ${tag} ${s.type || ''} ${s.batch_cd || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [availableSubjects, activeTypeFilter, subjectSearch]);
+
+  const applyTypeFilterSelection = (tag: 'ALL' | SubjectShortTag) => {
+    setActiveTypeFilter(tag);
+    setSelectionModified(true);
+    if (tag === 'ALL') {
+      setSelectedSubjectIds(availableSubjects.map(s => String(s.id)));
+    } else {
+      setSelectedSubjectIds(
+        availableSubjects.filter(s => (s.subCategory || 'TH') === tag).map(s => String(s.id)),
+      );
+    }
+  };
+
+  const toggleSubjectId = (id: string) => {
+    setSelectionModified(true);
+    setSelectedSubjectIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
 
   // Download .xlsx Template
   const handleDownloadTemplate = async () => {
@@ -363,16 +630,7 @@ export default function AttendanceExcelModal({
     setFeedback(null);
     try {
       const { slug, headers } = getAuth(selectedCollege);
-      const colObj = collegesList.find(c => c.id === selectedCollege);
-      const qp = new URLSearchParams({
-        tenant: slug,
-        collegeCode: colObj?.code || slug,
-        courseCd: selectedCourse,
-        branchCd: selectedBranch,
-        batchId: selectedBatch,
-        semester: selectedSemester,
-        section: selectedSection,
-      });
+      const qp = buildAttendanceQueryParams(slug, false);
       const res = await fetch(`/api/v1/attendance/excel-template?${qp.toString()}`, { headers });
       if (!res.ok) throw new Error('Failed to generate Excel format.');
       const blob = await res.blob();
@@ -460,8 +718,8 @@ export default function AttendanceExcelModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[24px] shadow-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[22px] shadow-2xl w-full max-w-[97vw] xl:max-w-[96vw] max-h-[94vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="p-5 sm:p-6 bg-gradient-to-r from-[#2D2575] to-[#5B4BFF] text-white flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -606,6 +864,219 @@ export default function AttendanceExcelModal({
                 Uploaded LH / LA lectures will be distributed across <span className="font-bold text-slate-700 dark:text-slate-200">{fromDate || '—'}</span> to <span className="font-bold text-slate-700 dark:text-slate-200">{toDate || '—'}</span>.
               </div>
             </div>
+
+            {/* Subject Master Filter & Selection (TH / PRAC / VAL / TUT) */}
+            <div className="pt-3 border-t border-slate-200/80 dark:border-slate-700/60 bg-white dark:bg-slate-900 rounded-2xl border p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-black uppercase tracking-wider text-[#2D2575] dark:text-indigo-300">
+                    📚 Subject Master Filter &amp; Columns ({selectedSubjectIds.length} / {availableSubjects.length} Selected)
+                  </span>
+                  <p className="text-[10px] text-slate-500">
+                    Strictly fetched from Subject Master for this Course → Branch → Batch → Semester. Filter by TH, PRAC, VAL, TUT or pick individual subjects.
+                  </p>
+                </div>
+
+                {/* Type Filter Quick-Select Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applyTypeFilterSelection('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                      activeTypeFilter === 'ALL'
+                        ? 'bg-[#2D2575] text-white border-transparent shadow-xs'
+                        : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    ALL ({typeCounts.ALL})
+                  </button>
+                  {(['TH', 'PRAC', 'VAL', 'TUT'] as SubjectShortTag[]).map(tag => {
+                    const meta = SUBJECT_TAG_META[tag];
+                    const count = typeCounts[tag];
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        disabled={count === 0}
+                        onClick={() => applyTypeFilterSelection(tag)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                          activeTypeFilter === tag
+                            ? meta.activeTabCls
+                            : 'bg-[#F6F8FC] dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                        title={`Show only ${meta.label} (${tag}) subjects`}
+                      >
+                        {tag} · {meta.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Searchable Multi-Checkbox Dropdown */}
+              <div ref={subjectDropdownRef} className="relative">
+                <div
+                  onClick={() => setSubjectDropdownOpen(true)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-[#F6F8FC] dark:bg-slate-800 cursor-text"
+                >
+                  <span className="text-xs text-slate-400">🔍</span>
+                  <input
+                    type="text"
+                    value={subjectSearch}
+                    onFocus={() => setSubjectDropdownOpen(true)}
+                    onChange={e => {
+                      setSubjectSearch(e.target.value);
+                      setSubjectDropdownOpen(true);
+                    }}
+                    placeholder={
+                      availableSubjects.length > 0
+                        ? `Search ${availableSubjects.length} listed Subject Master subject(s) or filter TH / PRAC / VAL / TUT...`
+                        : 'No active Subject Master subjects found for this Cohort'
+                    }
+                    className="w-full bg-transparent text-xs font-bold text-slate-800 dark:text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setSubjectDropdownOpen(o => !o);
+                    }}
+                    className="text-[10px] font-black text-[#5B4BFF] shrink-0 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 cursor-pointer"
+                  >
+                    {subjectDropdownOpen ? '▲' : '▼'}
+                  </button>
+                </div>
+
+                {subjectDropdownOpen && (
+                  <div className="absolute z-30 mt-1.5 w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-[10px] font-black">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionModified(true);
+                            setSelectedSubjectIds(filteredDropdownSubjects.map(s => String(s.id)));
+                          }}
+                          disabled={filteredDropdownSubjects.length === 0}
+                          className="px-2 py-1 rounded-lg bg-[#5B4BFF] text-white hover:bg-[#4938f0] disabled:opacity-40 cursor-pointer"
+                        >
+                          Select Visible ({filteredDropdownSubjects.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionModified(true);
+                            setActiveTypeFilter('ALL');
+                            setSelectedSubjectIds(availableSubjects.map(s => String(s.id)));
+                          }}
+                          disabled={availableSubjects.length === 0}
+                          className="px-2 py-1 rounded-lg bg-slate-700 text-white disabled:opacity-40 cursor-pointer"
+                        >
+                          All Cohort ({availableSubjects.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionModified(true);
+                            setSelectedSubjectIds([]);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSubjectDropdownOpen(false)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white cursor-pointer"
+                      >
+                        Done ✓
+                      </button>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredDropdownSubjects.length === 0 ? (
+                        <div className="p-3 text-center text-[11px] text-slate-400 font-semibold">
+                          No matching subjects in Subject Master for this cohort.
+                        </div>
+                      ) : (
+                        filteredDropdownSubjects.map(subj => {
+                          const sid = String(subj.id);
+                          const checked = selectedSubjectIds.includes(sid);
+                          const tag = subj.subCategory || 'TH';
+                          const meta = SUBJECT_TAG_META[tag];
+                          const lbl = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code) || subj.name;
+                          return (
+                            <label
+                              key={sid}
+                              className={`flex items-center justify-between gap-2 px-3 py-2 cursor-pointer text-xs transition ${
+                                checked ? 'bg-indigo-50/70 dark:bg-indigo-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSubjectId(sid)}
+                                  className="w-4 h-4 accent-[#5B4BFF] cursor-pointer shrink-0"
+                                />
+                                <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                                  {lbl}
+                                </span>
+                              </span>
+                              <span className="flex items-center gap-1 shrink-0">
+                                <span className={`px-1.5 py-0.5 rounded border font-black text-[9px] ${meta.pillCls}`}>
+                                  {tag}
+                                </span>
+                                {subj.batch_cd && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono text-[9px]">
+                                    B{subj.batch_cd}
+                                  </span>
+                                )}
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-[#5B4BFF] dark:text-indigo-300 font-mono text-[10px] font-bold">
+                                  #{subj.code}
+                                </span>
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {selectedSubjectIds.length > 0 && selectedSubjectIds.length < availableSubjects.length && (
+                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-0.5">
+                  {selectedSubjectIds.map(id => {
+                    const subj = availableSubjects.find(s => String(s.id) === id);
+                    if (!subj) return null;
+                    const tag = subj.subCategory || 'TH';
+                    const meta = SUBJECT_TAG_META[tag];
+                    return (
+                      <span
+                        key={id}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${meta.chipCls}`}
+                      >
+                        <span className="font-black">[{tag}]</span>
+                        <span className="truncate max-w-[160px]">
+                          {subj.sub_addinfo ? `${subj.sub_addinfo} · ` : ''}
+                          {subj.name} (#{subj.code})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleSubjectId(id)}
+                          className="text-rose-500 hover:text-rose-700 font-black cursor-pointer"
+                          title="Exclude subject"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Step 2: Action Bar (Download Format + Upload Filled Excel) */}
@@ -622,7 +1093,7 @@ export default function AttendanceExcelModal({
               <button
                 type="button"
                 onClick={handleDownloadTemplate}
-                disabled={downloading || !preview || preview.students.length === 0}
+                disabled={downloading || !preview || preview.students.length === 0 || (preview.subjects?.length || 0) === 0}
                 className="px-4 py-2.5 rounded-xl bg-[#00C48C] hover:bg-[#00b07d] text-white text-xs font-black shadow-md shadow-emerald-500/20 disabled:opacity-50 cursor-pointer shrink-0"
               >
                 {downloading ? 'Generating...' : '⬇ Download Excel'}
@@ -674,7 +1145,7 @@ export default function AttendanceExcelModal({
                 No active students found for this selection. Try selecting a different Course / Branch / Batch / Section.
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-80">
+              <div className="overflow-x-auto overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-[45vh]">
                 <table className="w-full text-left border-collapse text-[11px]">
                   <thead className="sticky top-0 z-10 bg-[#2D2575] text-white">
                     <tr>
@@ -692,20 +1163,24 @@ export default function AttendanceExcelModal({
                         const headerColors = ['bg-[#F36C21]', 'bg-[#5B4BFF]', 'bg-teal-600', 'bg-sky-600', 'bg-violet-600', 'bg-pink-600'];
                         const bgCls = headerColors[idx % headerColors.length];
                         const topLabel = formatSubjectHeaderLabel(subj.name, subj.sub_addinfo, subj.code);
+                        const tag = subj.subCategory || 'TH';
                         return (
                           <th
                             key={subj.id}
                             colSpan={2}
                             className={`py-1.5 px-2.5 border border-white/15 text-center align-middle ${bgCls}`}
-                            title={topLabel ? `${topLabel} (${subj.code})` : String(subj.code || '')}
+                            title={topLabel ? `[${tag}] ${topLabel} (${subj.code})` : `[${tag}] ${String(subj.code || '')}`}
                           >
                             {topLabel && (
                               <div className="text-[9px] font-medium text-white/95 leading-tight max-w-[175px] mx-auto truncate">
                                 {topLabel}
                               </div>
                             )}
-                            <div className="text-[11px] font-black tracking-wide leading-tight">
-                              {subj.code}
+                            <div className="inline-flex items-center justify-center gap-1 text-[11px] font-black tracking-wide leading-tight">
+                              <span>{subj.code}</span>
+                              <span className="px-1 py-0.2 rounded bg-black/25 text-white text-[8.5px] font-black">
+                                {tag}
+                              </span>
                             </div>
                           </th>
                         );

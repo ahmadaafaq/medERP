@@ -262,6 +262,31 @@ export default function FacultyAcademicCascadingDropdown({
     };
   }, [colgCd, courseCd, branchCd, batchCd, tenantSlug]);
 
+  // 4b. When in Admin / All-Department mode (!onlyLinked), load cohort subjects from Subject Master
+  useEffect(() => {
+    if (onlyLinked) return;
+    if (!colgCd || !courseCd || !branchCd || !batchCd || !semCd) {
+      setSubjects([]);
+      return;
+    }
+    let active = true;
+    async function loadMasterSubjects() {
+      setLoadingSubjects(true);
+      try {
+        const list = await fetchSubjects(tenantSlug, colgCd, courseCd, branchCd, batchCd, semCd);
+        if (active) setSubjects(Array.isArray(list) ? list : []);
+      } catch {
+        if (active) setSubjects([]);
+      } finally {
+        if (active) setLoadingSubjects(false);
+      }
+    }
+    loadMasterSubjects();
+    return () => {
+      active = false;
+    };
+  }, [onlyLinked, tenantSlug, colgCd, courseCd, branchCd, batchCd, semCd]);
+
   // ─── LINKED DATA FILTERING (Course & Subject Linker Concept) ─────────
 
   // 1. FILTERED COURSES: Only courses linked to this faculty (e.g. B.Tech)
@@ -526,6 +551,7 @@ export default function FacultyAcademicCascadingDropdown({
   useEffect(() => {
     if (
       loadingLinked ||
+      (!onlyLinked && loadingSubjects) ||
       loadingColleges ||
       loadingCourses ||
       loadingBranches ||
@@ -537,7 +563,15 @@ export default function FacultyAcademicCascadingDropdown({
 
     let nextSub = subjectCd;
     if (visibleSubjects.length > 0) {
-      if (!nextSub || !visibleSubjects.some((s) => s.code === nextSub || s.id === nextSub || s.sub_cd === nextSub)) {
+      const hasCurrent = Boolean(
+        nextSub && visibleSubjects.some((s) => s.code === nextSub || s.id === nextSub || s.sub_cd === nextSub),
+      );
+      if (!onlyLinked) {
+        if (nextSub && !hasCurrent) {
+          nextSub = '';
+          setSubjectCd('');
+        }
+      } else if (!nextSub || !hasCurrent) {
         nextSub = visibleSubjects[0].code || visibleSubjects[0].id || '';
         setSubjectCd(nextSub);
       }
@@ -586,6 +620,7 @@ export default function FacultyAcademicCascadingDropdown({
     }
   }, [
     loadingLinked,
+    loadingSubjects,
     loadingColleges,
     loadingCourses,
     loadingBranches,
@@ -832,17 +867,17 @@ export default function FacultyAcademicCascadingDropdown({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-black uppercase text-[#00C48C] dark:text-emerald-400 flex items-center gap-1.5">
-                <span>7. Subjects Linked *</span>
-                {loadingLinked && (
+                <span>{onlyLinked ? '7. Subjects Linked *' : '7. Subject Master *'}</span>
+                {(onlyLinked ? loadingLinked : loadingSubjects) && (
                   <span className="text-[10px] font-normal text-[#00C48C] animate-pulse">Loading...</span>
                 )}
               </label>
 
-              {/* Linked-Only Badge */}
+              {/* Linked-Only / Subject Master Badge */}
               <div className="flex items-center gap-1.5">
                 <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black border bg-[#E6F9F3] text-[#00C48C] border-[#00C48C]/30 flex items-center gap-1">
                   <span>✓</span>
-                  <span>Linked ({visibleSubjects.length})</span>
+                  <span>{onlyLinked ? 'Linked' : 'Master'} ({visibleSubjects.length})</span>
                 </span>
               </div>
             </div>
@@ -850,33 +885,41 @@ export default function FacultyAcademicCascadingDropdown({
             <select
               value={subjectCd}
               onChange={(e) => handleSubjectChange(e.target.value)}
-              disabled={loadingLinked || visibleSubjects.length === 0}
+              disabled={(onlyLinked ? loadingLinked : loadingSubjects) || visibleSubjects.length === 0}
               className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-[#00C48C]/40 text-[#1B1E28] dark:text-emerald-300 font-bold text-xs focus:outline-none focus:border-[#F36C21] focus:ring-2 focus:ring-[#F36C21]/20 disabled:opacity-50 shadow-sm transition-all"
             >
               {visibleSubjects.length === 0 ? (
                 <option value="">
-                  {loadingLinked
-                    ? 'Loading Linked Subjects...'
-                    : linkedSubjects.length > 0
+                  {(onlyLinked ? loadingLinked : loadingSubjects)
+                    ? 'Loading Subjects...'
+                    : onlyLinked && linkedSubjects.length > 0
                     ? `No linked subjects for Sem ${semCd}`
-                    : 'No linked subjects assigned'}
+                    : onlyLinked
+                    ? 'No linked subjects assigned'
+                    : `No Subject Master entries for Sem ${semCd}`}
                 </option>
               ) : (
-                visibleSubjects.map((sub) => {
-                  const isSectionTag = Boolean(sub.sub_addinfo && String(sub.sub_addinfo).startsWith('Sec:'));
-                  const baseSubName =
-                    sub.sub_name && sub.mst_sub_name && sub.mst_sub_name !== sub.sub_name
-                      ? `${sub.sub_name} — ${sub.mst_sub_name}`
-                      : sub.sub_name || sub.name;
-                  const label = isSectionTag
-                    ? `${sub.name} (${sub.sub_addinfo})`
-                    : `${formatSubjectHeaderLabel(baseSubName, sub.sub_addinfo, sub.code) || baseSubName}${sub.code ? ` [${sub.code}]` : ''}`;
-                  return (
-                    <option key={sub.code || sub.id} value={sub.code || sub.id}>
-                      {label}
-                    </option>
-                  );
-                })
+                <>
+                  {!onlyLinked && (
+                    <option value="">All Subjects ({visibleSubjects.length})</option>
+                  )}
+                  {visibleSubjects.map((sub) => {
+                    const isSectionTag = Boolean(sub.sub_addinfo && String(sub.sub_addinfo).startsWith('Sec:'));
+                    const baseSubName =
+                      sub.sub_name && sub.mst_sub_name && sub.mst_sub_name !== sub.sub_name
+                        ? `${sub.sub_name} — ${sub.mst_sub_name}`
+                        : sub.sub_name || sub.name;
+                    const typeTag = !onlyLinked && sub.SubTyp ? `[${String(sub.SubTyp).toUpperCase()}] ` : '';
+                    const label = isSectionTag
+                      ? `${sub.name} (${sub.sub_addinfo})`
+                      : `${typeTag}${formatSubjectHeaderLabel(baseSubName, sub.sub_addinfo, sub.code) || baseSubName}${sub.code ? ` [${sub.code}]` : ''}`;
+                    return (
+                      <option key={sub.code || sub.id} value={sub.code || sub.id}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </>
               )}
             </select>
           </div>

@@ -699,8 +699,8 @@ export default function AttendanceRemoveModal({
   const recordsCount = preview?.summary?.recordsCount || 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 rounded-[22px] shadow-2xl max-w-6xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white dark:bg-slate-900 border border-[#E7EAF3] dark:border-slate-800 rounded-[22px] shadow-2xl w-full max-w-[97vw] xl:max-w-[96vw] max-h-[94vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="p-5 sm:p-6 bg-gradient-to-r from-[#2D2575] via-[#3A2F8F] to-[#B42318] text-white flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">

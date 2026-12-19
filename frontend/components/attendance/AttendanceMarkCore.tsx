@@ -1256,7 +1256,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <Header />
 
-        <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full">
+        <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-5 lg:p-6 space-y-5 w-full">
           {/* ─── TOAST NOTIFICATION ────────────────────────────────────────── */}
           {alert && (
             <div
@@ -1331,6 +1331,14 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
             <AttendanceExcelModal
               isOpen={showExcelModal}
               onClose={() => setShowExcelModal(false)}
+              initialFilters={{
+                collegeSlug: tenantSlug,
+                courseCd: selectedCourse,
+                branchCd: selectedBranch,
+                batchCd: selectedBatch,
+                semester: selectedSem,
+                section: selectedSection,
+              }}
               onUploadSuccess={(sum) => {
                 setAlert({
                   type: 'success',
@@ -1509,7 +1517,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
             </div>
           ) : (
             <div className="bg-white dark:bg-[#111827] rounded-[22px] p-5 md:p-6 shadow-soft border border-[#E7EAF3] dark:border-slate-800 space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
                 <div className="flex items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-[#5B4BFF]/10 text-[#5B4BFF] flex items-center justify-center font-bold text-sm">
                     1
@@ -1555,7 +1563,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
               </div>
 
               {/* Cascading Controls: Course → Branch → Batch → Semester → Section */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3.5">
                 {/* STEP 1 ── Course */}
                 <div>
                   <label className="block text-[11px] font-bold text-[#4E5969] dark:text-slate-400 uppercase tracking-wider mb-1.5">
@@ -1769,7 +1777,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
 
           {/* ─── SECTION 2: SCHEDULED LECTURES CARDS DISPLAY ──────────────── */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-7 h-7 rounded-lg bg-[#F36C21]/10 text-[#F36C21] flex items-center justify-center font-bold text-sm">
                   2
@@ -1784,7 +1792,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
             </div>
 
             {loadingSchedule ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 animate-pulse">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-5 gap-3.5 animate-pulse">
                 {[1, 2, 3, 4].map((i) => (
                   <div key={i} className="h-28 bg-white dark:bg-slate-900 rounded-[20px] border border-slate-200 dark:border-slate-800 p-4"></div>
                 ))}
@@ -1813,7 +1821,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3.5">
                 {filteredSlots.map((slot) => {
                   const slotDateStr = slot.computed_date || getSlotDate(slot);
                   const isSelected = selectedSlot?.id === slot.id && selectedSlotDate === slotDateStr;
@@ -1928,7 +1936,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
           {/* ─── SECTION 3: TWO-PANEL LAYOUT (STUDENT ROSTER & MARKED LIST) ─── */}
           {(selectedSlot || isManualSession) && (
             <div className="space-y-4 pt-2">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
                 <div className="flex items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-[#00C48C]/10 text-[#00C48C] flex items-center justify-center font-bold text-sm">
                     3
@@ -1957,9 +1965,9 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
                 {/* ─── LEFT PANEL: SEARCHABLE STUDENT ROSTER WITH QUICK MARKS (5 Cols) ─── */}
-                <div className="lg:col-span-5 bg-white dark:bg-[#111827] rounded-[22px] p-5 shadow-soft border border-[#E7EAF3] dark:border-slate-800 flex flex-col h-[650px]">
+                <div className="lg:col-span-5 xl:col-span-4 bg-white dark:bg-[#111827] rounded-[22px] p-4 sm:p-5 shadow-soft border border-[#E7EAF3] dark:border-slate-800 flex flex-col min-w-0 min-h-[460px] lg:h-[650px] xl:h-[680px]">
                   {/* Left Panel Header */}
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
                     <div className="flex items-center gap-2">
@@ -2161,9 +2169,9 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                   </div>
                 </div>
 
-                {/* ─── RIGHT PANEL: MARKED STUDENTS & COMMIT ATTENDANCE (7 Cols) ─── */}
-                <div className="lg:col-span-7 bg-white dark:bg-[#111827] rounded-[22px] p-5 shadow-soft border border-[#E7EAF3] dark:border-slate-800 flex flex-col h-[650px] justify-between">
-                  <div>
+                {/* ─── RIGHT PANEL: MARKED STUDENTS & COMMIT ATTENDANCE (7/8 Cols) ─── */}
+                <div className="lg:col-span-7 xl:col-span-8 bg-white dark:bg-[#111827] rounded-[22px] p-4 sm:p-5 shadow-soft border border-[#E7EAF3] dark:border-slate-800 flex flex-col min-w-0 min-h-[520px] lg:h-[650px] xl:h-[680px] justify-between gap-3">
+                  <div className="flex-1 flex flex-col min-h-0">
                     {/* Right Panel Header: Slot Summary & Live Attempted/Pending Banner */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
                       <div>
@@ -2302,7 +2310,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                     </div>
 
                     {/* Marked Students Detailed Table */}
-                    <div className="h-[280px] overflow-y-auto border border-slate-100 dark:border-slate-800 rounded-xl">
+                    <div className="flex-1 min-h-[220px] overflow-x-auto overflow-y-auto border border-slate-100 dark:border-slate-800 rounded-xl">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead className="bg-[#F6F8FC] dark:bg-slate-900 sticky top-0 z-10 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                           <tr>
@@ -2391,7 +2399,7 @@ export default function AttendanceMarkCore({ role = 'FACULTY' }: { role?: string
                   </div>
 
                   {/* ─── COMMIT / SAVE BUTTON BAR ─── */}
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-[#4E5969] dark:text-slate-400">
                       <span>{(selectedSlot?.is_attendance_marked || metrics.savedInDb > 0) ? 'Ready to update: ' : 'Ready to commit: '}</span>
                       <strong className="text-emerald-600 font-bold">{metrics.present} Present</strong>,{' '}

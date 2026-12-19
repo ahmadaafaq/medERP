@@ -20,6 +20,8 @@ import {
   formatSubjectHeaderLabel,
   buildSubjectLookupMap,
   resolveSubjectFromExcelHeader,
+  classifySubjectShortTag,
+  filterMasterSubjectsByCohort,
 } from '../common/utils/student-identifier.util';
 import * as XLSX from 'xlsx';
 import type * as ExcelJS from 'exceljs';
@@ -1193,6 +1195,47 @@ export class AttendanceService {
     return rows[0] || null;
   }
 
+  /**
+   * Loads active Subject Master rows with schema-safe fallbacks across SRMS and non-SRMS tenants.
+   */
+  private async loadActiveMasterSubjects(schema: string): Promise<any[]> {
+    return this.ds
+      .query(
+        `SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, sem_cd, semester
+         FROM "${schema}".subjects
+         WHERE is_active = true
+         ORDER BY code ASC`,
+      )
+      .catch(() =>
+        this.ds
+          .query(
+            `SELECT id, code, name, sub_addinfo, type, course_cd, branch_cd, department_id, batch_cd, batch_id, semester
+             FROM "${schema}".subjects
+             WHERE is_active = true
+             ORDER BY code ASC`,
+          )
+          .catch(() =>
+            this.ds
+              .query(
+                `SELECT id, code, name, type, course_cd, branch_cd, department_id, semester
+                 FROM "${schema}".subjects
+                 WHERE is_active = true
+                 ORDER BY code ASC`,
+              )
+              .catch(() =>
+                this.ds
+                  .query(
+                    `SELECT id, code, name, course_cd, branch_cd, department_id
+                     FROM "${schema}".subjects
+                     WHERE is_active = true
+                     ORDER BY code ASC`,
+                  )
+                  .catch(() => []),
+              ),
+          ),
+      );
+  }
+
   private async resolveBatchAndBranchContext(
     schema: string,
     batchId: string,
@@ -1204,10 +1247,13 @@ export class AttendanceService {
     const resolvedBatch = await this.resolveCourseScopedBatch(schema, batchId, crs);
     const batchUuid = resolvedBatch?.id || batchId;
     const batchCode = resolvedBatch?.batch_cd || resolvedBatch?.code || batchId;
+    const batchYear = resolvedBatch?.year ? String(resolvedBatch.year).trim() : '';
     const batchTargets = Array.from(
-      new Set([batchId, batchUuid, batchCode, resolvedBatch?.year].filter(Boolean).map((v) => String(v).trim())),
+      new Set([batchId, batchUuid, batchCode, batchYear].filter(Boolean).map((v) => String(v).trim())),
     );
     const resolvedDept = await this.resolveCourseScopedDepartment(schema, rawBr, crs);
+    const deptId = resolvedDept?.id || '';
+    const deptBranchCd = resolvedDept?.branch_cd || resolvedDept?.code || rawBr;
     const branchTokens = Array.from(
       new Set(
         [
@@ -1221,7 +1267,16 @@ export class AttendanceService {
           .map((v) => String(v).trim().toLowerCase()),
       ),
     );
-    return { courseFilter: crs, batchUuid, batchCode, batchTargets, branchTokens };
+    return {
+      courseFilter: crs,
+      batchUuid,
+      batchCode,
+      batchYear,
+      batchTargets,
+      branchTokens,
+      deptId,
+      deptBranchCd,
+    };
   }
 
   // ─── Batch-wise attendance report ─────────────────────────────────────────
@@ -1354,37 +1409,32 @@ export class AttendanceService {
     const schema = this.getSchema(tenantSlug);
     const semFilter = String(opts?.semCd || '').replace(/\D/g, '').trim();
     const secFilter = this.normSecCode(opts?.section || '');
-    const { courseFilter, batchUuid, batchCode, batchTargets, branchTokens } =
-      await this.resolveBatchAndBranchContext(schema, batchId, opts?.branchCd, opts?.courseCd);
+    const {
+      courseFilter,
+      batchUuid,
+      batchCode,
+      batchYear,
+      batchTargets,
+      branchTokens,
+      deptId,
+      deptBranchCd,
+    } = await this.resolveBatchAndBranchContext(schema, batchId, opts?.branchCd, opts?.courseCd);
 
     const normFromDate = normalizeDateInput(fromDate);
     const normToDate = normalizeDateInput(toDate);
 
-    const rawSubjects = await this.ds
-      .query(
-        `SELECT id, name, code, sub_addinfo, course_cd, branch_cd, department_id
-         FROM "${schema}".subjects
-         ORDER BY code ASC`,
-      )
-      .catch(() =>
-        this.ds.query(`SELECT id, name, code FROM "${schema}".subjects ORDER BY code ASC`),
-      );
-    const subjects = (rawSubjects || [])
-      .filter((s: any) => {
-        if (courseFilter && courseFilter.toUpperCase() !== 'ALL' && s.course_cd && String(s.course_cd) !== courseFilter) {
-          return false;
-        }
-        if (branchTokens.length > 0 && (s.branch_cd || s.department_id)) {
-          const sBr = String(s.branch_cd || '').trim().toLowerCase();
-          const sDept = String(s.department_id || '').trim().toLowerCase();
-          if (!branchTokens.includes(sBr) && !branchTokens.includes(sDept)) return false;
-        }
-        return true;
-      })
-      .map((s: any) => ({
-        ...s,
-        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
-      }));
+    const rawSubjects = await this.loadActiveMasterSubjects(schema);
+    const cohortFilteredSubjects = filterMasterSubjectsByCohort(rawSubjects, {
+      courseCd: courseFilter,
+      branchCd: deptBranchCd,
+      rawBranch: opts?.branchCd || '',
+      deptId,
+      semCd: semFilter,
+      batchCd: batchCode,
+      batchUuid,
+      batchYear,
+      rawBatch: batchId,
+    });
 
     // 1. Calculate actual conducted timetable sessions per subject up to today (or toDate)
     const batchCond = `(s.batch_id::text = $1::text OR s.batch_id::text = $2::text OR COALESCE(s.batch_cd::text, '') = $1::text OR COALESCE(s.batch_cd::text, '') = $2::text)`;
@@ -1432,6 +1482,16 @@ export class AttendanceService {
         subjectTotalsMap[r.subject_id] = parseInt(r.total_sessions || '0', 10);
       }
     });
+
+    // Preserve any subject with recorded sessions in the filtered window while keeping Subject Master scoping strict
+    const cohortSubIds = new Set(cohortFilteredSubjects.map((s: any) => String(s.id)));
+    const subjects = (rawSubjects || [])
+      .filter((s: any) => cohortSubIds.has(String(s.id)) || subjectTotalsMap[s.id] !== undefined)
+      .map((s: any) => ({
+        ...s,
+        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+        subCategory: classifySubjectShortTag(s),
+      }));
 
     // 2. Fetch all students in the cohort with their present count per subject
     const recParams = [...sessParams];
@@ -3152,51 +3212,68 @@ export class AttendanceService {
       if (secRows[0]) sectionUuid = secRows[0].id;
     }
 
-    // 5. Fetch Subjects from Subject Master (matching course, branch, semester)
-    const allSubjects = await this.ds.query(
-      `SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, COALESCE(NULLIF(TRIM(semester), ''), sem_cd) AS semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`,
-    ).catch(() =>
-      this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id, semester FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() =>
-        this.ds.query(`SELECT id, code, name, course_cd, branch_cd, department_id FROM "${schema}".subjects WHERE is_active = true ORDER BY code ASC`).catch(() => []),
-      ),
+    // 5. Fetch Subjects from Subject Master (strictly scoped by course -> branch -> semester -> batch)
+    const [allSubjects, allOfferings] = await Promise.all([
+      this.loadActiveMasterSubjects(schema),
+      this.ds
+        .query(`SELECT subject_id, subject_code, course_cd, branch_cd, semester, batch_id FROM "${schema}".subject_offerings WHERE is_active = true`)
+        .catch(() => []),
+    ]);
+
+    const cohortSubjects = filterMasterSubjectsByCohort(allSubjects, {
+      courseCd,
+      branchCd,
+      rawBranch,
+      deptId,
+      semCd,
+      batchCd,
+      batchUuid,
+      batchYear,
+      rawBatch,
+      offerings: allOfferings,
+    });
+
+    const availableSubjects = cohortSubjects.map((s: any) => ({
+      id: String(s.id),
+      code: String(s.code || s.id),
+      sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+      name: String(s.name || s.code),
+      type: String(s.type || '').trim() || 'THEORY',
+      batch_cd: s.batch_cd ? String(s.batch_cd) : undefined,
+      subCategory: classifySubjectShortTag(s),
+    }));
+
+    const subjectTypeCounts = {
+      ALL: availableSubjects.length,
+      TH: availableSubjects.filter((s: any) => s.subCategory === 'TH').length,
+      PRAC: availableSubjects.filter((s: any) => s.subCategory === 'PRAC').length,
+      VAL: availableSubjects.filter((s: any) => s.subCategory === 'VAL').length,
+      TUT: availableSubjects.filter((s: any) => s.subCategory === 'TUT').length,
+    };
+
+    const parseCsv = (raw: any): string[] =>
+      String(raw || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+
+    const hasExplicitSelection = String(query.hasSubjectSelection || '').toLowerCase() === 'true';
+    const selectedIdList = parseCsv(query.subjectIds);
+    const typeFilterSet = new Set(
+      parseCsv(query.subjectTypes || query.subjectType)
+        .map((t) => t.toUpperCase())
+        .filter((t) => t !== 'ALL'),
     );
 
-    const allOfferings = await this.ds.query(
-      `SELECT subject_id, subject_code, course_cd, branch_cd, semester, batch_id FROM "${schema}".subject_offerings WHERE is_active = true`,
-    ).catch(() => []);
-
-    const matchedSubjects = allSubjects.filter((s: any) => {
-      const sCrs = String(s.course_cd || '').trim().toLowerCase();
-      const sBr = String(s.branch_cd || '').trim().toLowerCase();
-      const sDept = String(s.department_id || '').trim().toLowerCase();
-      const sSem = String(s.semester || '').replace(/\D/g, '').trim();
-
-      if (courseCd && courseCd !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) return false;
-      if (branchCd && branchCd !== 'ALL') {
-        const brLow = branchCd.toLowerCase();
-        const rawBrLow = rawBranch.toLowerCase();
-        const deptLow = deptId.toLowerCase();
-        const branchMatched = Boolean(sBr && (sBr === brLow || sBr === rawBrLow));
-        const deptMatched = Boolean(deptLow && sDept === deptLow);
-        if ((sBr || sDept) && !branchMatched && !deptMatched) return false;
-      }
-      if (semCd) {
-        if (sSem && sSem !== semCd) return false;
-        // If subject doesn't specify semester directly, check subject_offerings
-        if (!sSem && allOfferings.length > 0) {
-          const hasOffForSub = allOfferings.some((o: any) => String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code));
-          if (hasOffForSub) {
-            const matchesOff = allOfferings.some((o: any) =>
-              (String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code)) &&
-              (!o.semester || String(o.semester).replace(/\D/g, '') === semCd) &&
-              (!courseCd || !o.course_cd || String(o.course_cd).toLowerCase() === courseCd.toLowerCase())
-            );
-            if (!matchesOff) return false;
-          }
-        }
-      }
-      return true;
-    });
+    let matchedSubjects: any[];
+    if (hasExplicitSelection) {
+      const byId = new Map<string, any>(availableSubjects.map((s: any) => [String(s.id), s]));
+      matchedSubjects = selectedIdList.map((id) => byId.get(String(id))).filter(Boolean);
+    } else if (typeFilterSet.size > 0) {
+      matchedSubjects = availableSubjects.filter((s: any) => typeFilterSet.has(s.subCategory));
+    } else {
+      matchedSubjects = availableSubjects;
+    }
 
     // 6. Fetch Students (matching student-master: join student_admissions + check course, branch, batch code/year, section)
     const allStudents = await this.ds.query(
@@ -3373,11 +3450,16 @@ export class AttendanceService {
         sem_cd: semCd || '1',
         sec_cd: secCd || '1',
       },
+      subjectTypeCounts,
+      availableSubjects,
       subjects: matchedSubjects.map((s: any) => ({
         id: s.id,
         code: s.code || s.id,
-        sub_addinfo: cleanSubjectAddInfo(s.sub_addinfo, s.code) || undefined,
+        sub_addinfo: s.sub_addinfo || undefined,
         name: s.name || s.code,
+        type: s.type || 'THEORY',
+        batch_cd: s.batch_cd || undefined,
+        subCategory: s.subCategory || classifySubjectShortTag(s),
       })),
       students: formattedStudents,
     };
@@ -3598,8 +3680,8 @@ export class AttendanceService {
     // Load master lookups (course/branch-scoped so IT, ME, ECE, etc. never resolve to CSE/B.Pharm/M.Tech records)
     const [allSubjects, allStudents, resolvedDept, matchedBatch] = await Promise.all([
       this.ds
-        .query(`SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, sem_cd, semester FROM "${schema}".subjects`)
-        .catch(() => this.ds.query(`SELECT id, code, name FROM "${schema}".subjects`).catch(() => [])),
+        .query(`SELECT id, code, name, sub_addinfo, course_cd, branch_cd, department_id, batch_cd, batch_id, sem_cd, semester FROM "${schema}".subjects WHERE is_active = true`)
+        .catch(() => this.ds.query(`SELECT id, code, name, department_id FROM "${schema}".subjects`).catch(() => [])),
       this.ds.query(
         `SELECT DISTINCT ON (s.id)
                 s.id, s.rollno, s.registration_no, s.name,
@@ -3626,16 +3708,25 @@ export class AttendanceService {
     const deptId = resolvedDept?.id || '';
     const deptName = resolvedDept?.name || '';
 
-    const subjectByCode = buildSubjectLookupMap(allSubjects, {
-      courseCd,
-      branchCd,
-      deptId,
-      semCd,
-    });
-
     const batchId = matchedBatch?.id || null;
     const batchCd = matchedBatch?.batch_cd || matchedBatch?.code || batchCdRaw;
     const batchYear = matchedBatch?.year ? String(matchedBatch.year).trim() : '';
+
+    const batchScopedSubjects = filterMasterSubjectsByCohort(allSubjects, {
+      courseCd,
+      branchCd,
+      rawBranch: rawBranchCd,
+      deptId,
+      semCd,
+      batchCd,
+      batchUuid: batchId || '',
+      batchYear,
+      rawBatch: batchCdRaw,
+    });
+    const subjectByCode = buildSubjectLookupMap(
+      batchScopedSubjects.length > 0 ? batchScopedSubjects : allSubjects,
+      { courseCd, branchCd, deptId, semCd },
+    );
 
     const studentResolver = createCohortStudentResolver(allStudents, {
       courseCd,

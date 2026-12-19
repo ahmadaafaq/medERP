@@ -374,3 +374,128 @@ export function resolveSubjectFromExcelHeader(
 
   return null;
 }
+
+export type SubjectShortTag = 'TH' | 'PRAC' | 'VAL' | 'TUT';
+
+/**
+ * Classifies Subject Master rows into compact ERP badges:
+ * TH (Theory), PRAC (Practical/Lab), VAL (Value Addition), TUT (Tutorial).
+ */
+export function classifySubjectShortTag(subj: {
+  type?: unknown;
+  name?: unknown;
+  sub_addinfo?: unknown;
+}): SubjectShortTag {
+  const t = String(subj?.type ?? '').trim().toUpperCase();
+  const nm = String(subj?.name ?? '').trim();
+  const ai = String(subj?.sub_addinfo ?? '').trim();
+
+  if (t.includes('VAL') || t === 'VA' || t.includes('VALUE')) return 'VAL';
+  if (t.includes('PRAC') || t.includes('LAB') || t.includes('WORKSHOP')) return 'PRAC';
+  if (t.includes('TUT')) return 'TUT';
+
+  if (
+    /\btutor(?:i?al|uial)?\b/i.test(nm) ||
+    /\((?:tut|t)\)\s*$/i.test(nm) ||
+    /[-_\s]+t$/i.test(ai)
+  ) {
+    return 'TUT';
+  }
+
+  if (t.includes('THEORY') || t === 'TH') return 'TH';
+  if (/^va\b/i.test(ai) || /\bvalue\s*addition\b/i.test(nm)) return 'VAL';
+  if (/\b(?:lab|practical|workshop)\b/i.test(nm)) return 'PRAC';
+  return 'TH';
+}
+
+export interface CohortSubjectFilterScope {
+  courseCd?: string;
+  branchCd?: string;
+  rawBranch?: string;
+  deptId?: string;
+  semCd?: string;
+  batchCd?: string;
+  batchUuid?: string;
+  batchYear?: string;
+  rawBatch?: string;
+  offerings?: any[];
+}
+
+/**
+ * Filters Subject Master rows strictly by course -> branch/dept -> semester -> batch,
+ * ensuring batches (e.g. Batch 16 vs 17/18) never bleed into one another.
+ */
+export function filterMasterSubjectsByCohort(
+  allSubjects: any[],
+  scope: CohortSubjectFilterScope,
+): any[] {
+  const courseCd = String(scope.courseCd || '').trim();
+  const branchCd = String(scope.branchCd || '').trim();
+  const rawBranch = String(scope.rawBranch || '').trim();
+  const deptId = String(scope.deptId || '').trim();
+  const semCd = String(scope.semCd || '').replace(/\D/g, '').trim();
+  const batchCd = String(scope.batchCd || '').trim();
+  const offerings = Array.isArray(scope.offerings) ? scope.offerings : [];
+
+  const baseMatched = (allSubjects || []).filter((s: any) => {
+    const sCrs = String(s.course_cd || '').trim().toLowerCase();
+    const sBr = String(s.branch_cd || '').trim().toLowerCase();
+    const sDept = String(s.department_id || '').trim().toLowerCase();
+    const sSem = String(s.sem_cd || s.semester || '').replace(/\D/g, '').trim();
+
+    if (courseCd && courseCd.toUpperCase() !== 'ALL' && sCrs && sCrs !== courseCd.toLowerCase()) {
+      return false;
+    }
+    if (branchCd && branchCd.toUpperCase() !== 'ALL') {
+      const brLow = branchCd.toLowerCase();
+      const rawBrLow = rawBranch.toLowerCase();
+      const deptLow = deptId.toLowerCase();
+      const branchMatched = Boolean(sBr && (sBr === brLow || (rawBrLow && sBr === rawBrLow)));
+      const deptMatched = Boolean(deptLow && sDept && sDept === deptLow);
+      if ((sBr || sDept) && !branchMatched && !deptMatched) return false;
+    }
+    if (semCd) {
+      if (sSem && sSem !== semCd) return false;
+      if (!sSem && offerings.length > 0) {
+        const hasOffForSub = offerings.some(
+          (o: any) => String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code),
+        );
+        if (hasOffForSub) {
+          const matchesOff = offerings.some(
+            (o: any) =>
+              (String(o.subject_id) === String(s.id) || String(o.subject_code) === String(s.code)) &&
+              (!o.semester || String(o.semester).replace(/\D/g, '') === semCd) &&
+              (!courseCd ||
+                courseCd.toUpperCase() === 'ALL' ||
+                !o.course_cd ||
+                String(o.course_cd).toLowerCase() === courseCd.toLowerCase()),
+          );
+          if (!matchesOff) return false;
+        }
+      }
+    }
+    return true;
+  });
+
+  if (!batchCd || batchCd.toUpperCase() === 'ALL') {
+    return baseMatched;
+  }
+
+  const batchTargets = new Set(
+    [scope.batchUuid, batchCd, scope.batchYear, scope.rawBatch]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase()),
+  );
+  const anyHasBatchMeta = baseMatched.some((s: any) => Boolean(s.batch_cd || s.batch_id));
+  if (!anyHasBatchMeta || batchTargets.size === 0) {
+    return baseMatched;
+  }
+
+  const exactBatchMatched = baseMatched.filter((s: any) => {
+    const sbCd = String(s.batch_cd || '').trim().toLowerCase();
+    const sbId = String(s.batch_id || '').trim().toLowerCase();
+    return (sbCd && batchTargets.has(sbCd)) || (sbId && batchTargets.has(sbId));
+  });
+  const batchless = baseMatched.filter((s: any) => !s.batch_cd && !s.batch_id);
+  return [...exactBatchMatched, ...batchless];
+}
